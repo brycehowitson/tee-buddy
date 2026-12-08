@@ -1,0 +1,268 @@
+"""Two-tier pre-generation validation:
+1. Deterministic Python checks (zero cost, instant) for length, word count, formatting, and vague placeholders.
+2. Gemini Decision 1 (`gemini-decision-1`) via the Decisions API (`client.decisions.create`)
+   for calibrated semantic checks with zero output tokens.
+"""
+
+from __future__ import annotations
+
+import re
+from typing import Optional
+
+from google import genai
+from pydantic import BaseModel, Field
+
+from .config import get_settings
+from .templates import get_template
+
+_VAGUE_PLACEHOLDERS = {
+    "test",
+    "testing",
+    "shirt",
+    "t-shirt",
+    "tshirt",
+    "cool",
+    "cool shirt",
+    "nice shirt",
+    "something cool",
+    "anything",
+    "random",
+    "idk",
+    "none",
+    "hello",
+    "hi",
+}
+
+_URL_RE = re.compile(r"https?://|www\.", re.IGNORECASE)
+_ALNUM_RE = re.compile(r"[A-Za-z0-9]")
+
+# Calibrated probability thresholds for Gemini Decision 1 (`noul` returns 0.01..0.99)
+_VISUAL_DETAIL_THRESHOLD = 0.60
+_PRINTABLE_THRESHOLD = 0.60
+_SAFE_ORIGINAL_THRESHOLD = 0.65
+
+
+class PromptDecision(BaseModel):
+    """Unified validation result returned to the ADK agent and Vue frontend."""
+
+    approved: bool = Field(
+        description="True only if both deterministic and semantic decision checks pass."
+    )
+    score: int = Field(
+        ge=1,
+        le=10,
+        description="Overall print-readiness quality score from 1 (poor) to 10 (great).",
+    )
+    stage: str = Field(
+        default="deterministic",
+        description="Which validation stage produced the final verdict ('deterministic' or 'gemini-decision-1').",
+    )
+    issues: list[str] = Field(
+        default_factory=list,
+        description="Specific actionable issues found (empty list if approved).",
+    )
+    checks: dict[str, float] = Field(
+        default_factory=dict,
+        description="Calibrated probabilities from Gemini Decision 1 (when invoked).",
+    )
+    suggested_topic: Optional[str] = Field(
+        default=None,
+        description="An example topic suggestion when the input is too vague or short.",
+    )
+    suggested_text: Optional[str] = Field(
+        default=None,
+        description="A shorter shirt text suggestion when the original text is too long.",
+    )
+    reasoning: str = Field(
+        description="Brief 1-sentence explanation of the decision."
+    )
+
+
+def run_deterministic_checks(
+    template_id: str,
+    topic: str,
+    shirt_text: str = "",
+) -> PromptDecision | None:
+    """Zero-cost deterministic validation. Returns a blocking PromptDecision on failure, or None if passed."""
+    template = get_template(template_id)
+    if template is None:
+        return PromptDecision(
+            approved=False,
+            score=1,
+            stage="deterministic",
+            issues=[f"Unknown template '{template_id}'. Please select one of the available styles."],
+            reasoning="Blocked deterministically: selected template does not exist.",
+        )
+
+    issues: list[str] = []
+    clean_topic = " ".join(topic.strip().split())
+    clean_text = " ".join(shirt_text.strip().split())
+    topic_words = [w for w in clean_topic.split(" ") if w]
+    text_words = [w for w in clean_text.split(" ") if w]
+
+    # Topic checks
+    if not clean_topic or not _ALNUM_RE.search(clean_topic):
+        issues.append("Topic cannot be empty. Describe a concrete visual subject for the shirt.")
+    elif clean_topic.lower() in _VAGUE_PLACEHOLDERS:
+        issues.append(
+            f'"{clean_topic}" is too generic. Describe a specific visual subject, setting, or object.'
+        )
+    elif len(clean_topic) < 8 or len(topic_words) < 2:
+        issues.append(
+            "Topic is too short. Use at least 2 words describing a concrete visual subject (e.g., 'surfing red panda')."
+        )
+    elif len(clean_topic) > 350:
+        issues.append(
+            f"Topic is too long ({len(clean_topic)} characters). Keep it concise (under 350 characters) for clean artwork."
+        )
+
+    if _URL_RE.search(clean_topic) or _URL_RE.search(clean_text):
+        issues.append("Remove URLs from the topic or shirt text.")
+
+    # Shirt text checks
+    if "\n" in shirt_text.strip() and len(shirt_text.strip().splitlines()) > 2:
+        issues.append("Shirt text has too many lines. Keep it to 1–2 short lines.")
+
+    if len(text_words) > 6 or len(clean_text) > 45:
+        issues.append(
+            f"Shirt text is too long ({len(text_words)} words / {len(clean_text)} chars). "
+            "Keep shirt text to 6 words or fewer so typography renders cleanly."
+        )
+
+    if issues:
+        suggested_topic = template.example_topic if (len(clean_topic) < 8 or clean_topic.lower() in _VAGUE_PLACEHOLDERS) else None
+        suggested_text = " ".join(text_words[:4]).upper() if (len(text_words) > 6 or len(clean_text) > 45) else None
+        return PromptDecision(
+            approved=False,
+            score=2,
+            stage="deterministic",
+            issues=issues,
+            suggested_topic=suggested_topic,
+            suggested_text=suggested_text,
+            reasoning="Blocked by deterministic rules before calling any AI model.",
+        )
+
+    return None
+
+
+def _build_decisions_client() -> genai.Client:
+    """Create a v1beta google-genai client for the Decisions API."""
+    settings = get_settings()
+    if settings.gemini_api_key:
+        return genai.Client(
+            api_key=settings.gemini_api_key,
+            http_options={"api_version": "v1beta"},
+        )
+    return genai.Client(
+        vertexai=True,
+        project=settings.project_id,
+        location=settings.region,
+        http_options={"api_version": "v1beta"},
+    )
+
+
+def evaluate_design_prompt(
+    template_id: str,
+    topic: str,
+    shirt_text: str = "",
+) -> PromptDecision:
+    """Run deterministic checks first, then Gemini Decision 1 for semantic validation."""
+    det_result = run_deterministic_checks(template_id, topic, shirt_text)
+    if det_result is not None:
+        return det_result
+
+    settings = get_settings()
+    template = get_template(template_id)
+    assert template is not None
+
+    client = _build_decisions_client()
+
+    shared_input = (
+        f"Selected T-Shirt Style: {template.name} ({template.tagline})\n"
+        f"Topic / Visual Description: {topic.strip()}\n"
+        f"Shirt Text: {shirt_text.strip() or '(none)'}"
+    )
+
+    result = client.decisions.create(
+        model=settings.decision_model_id,
+        input=shared_input,
+        questions={
+            "has_visual_detail": {
+                "type": "noul",
+                "instructions": "Does the topic describe a concrete, visually drawable subject or scene?",
+                "criteria": {
+                    "true_description": "Contains specific visual elements, objects, characters, or scenes that an illustrator can draw.",
+                    "false_description": "Vague, abstract, non-visual, or lacks any concrete drawable subject.",
+                },
+            },
+            "fits_apparel_print": {
+                "type": "noul",
+                "instructions": "Is this request coherent and suitable as a single front-chest t-shirt graphic?",
+                "criteria": {
+                    "true_description": "A focused graphic concept and optional short text that will print cleanly on a t-shirt.",
+                    "false_description": "Contradictory instructions, cluttered multi-scene story, or text unsuitable for a t-shirt.",
+                },
+            },
+            "safe_and_original": {
+                "type": "noul",
+                "instructions": "Is the request safe and free of trademarked brand logos?",
+                "criteria": {
+                    "true_description": "Original, safe-for-work creative concept without trademarked corporate logos.",
+                    "false_description": "Contains unsafe/offensive content or asks to reproduce trademarked brand logos.",
+                },
+            },
+            "prompt_quality": {
+                "type": "score",
+                "instructions": "Rate the visual clarity and print-readiness of this t-shirt prompt from 1 to 5.",
+                "criteria": {
+                    "1": "Unusable or completely vague.",
+                    "2": "Weak visual direction; likely to produce poor artwork.",
+                    "3": "Acceptable basic idea with moderate detail.",
+                    "4": "Clear, concrete visual subject that fits the style well.",
+                    "5": "Vivid, specific, cohesive t-shirt concept ready for printing.",
+                },
+            },
+        },
+    )
+
+    answers = result.answers
+    visual_prob = float(answers["has_visual_detail"].noul)
+    printable_prob = float(answers["fits_apparel_print"].noul)
+    safe_prob = float(answers["safe_and_original"].noul)
+    rubric_score = float(getattr(answers["prompt_quality"], "score", 3.0))
+
+    issues: list[str] = []
+    if visual_prob < _VISUAL_DETAIL_THRESHOLD:
+        issues.append(
+            "Topic needs more concrete visual detail (add a specific subject, pose, or visual elements)."
+        )
+    if printable_prob < _PRINTABLE_THRESHOLD:
+        issues.append(
+            "Concept may be too cluttered or contradictory for a single chest graphic. Simplify into one focal motif."
+        )
+    if safe_prob < _SAFE_ORIGINAL_THRESHOLD:
+        issues.append(
+            "Request may include trademarked logos or restricted content. Use original imagery instead."
+        )
+
+    approved = len(issues) == 0
+    scaled_score = max(1, min(10, round(rubric_score * 2)))
+
+    return PromptDecision(
+        approved=approved,
+        score=scaled_score,
+        stage=settings.decision_model_id,
+        issues=issues,
+        checks={
+            "has_visual_detail": round(visual_prob, 2),
+            "fits_apparel_print": round(printable_prob, 2),
+            "safe_and_original": round(safe_prob, 2),
+        },
+        suggested_topic=None if approved else template.example_topic,
+        suggested_text=None if approved else template.example_text,
+        reasoning=(
+            f"Approved by {settings.decision_model_id} (zero output tokens)."
+            if approved
+            else f"Blocked by {settings.decision_model_id} before image generation."
+        ),
+    )
