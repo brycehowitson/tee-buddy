@@ -507,7 +507,7 @@ onMounted(detectPsdMockupLayers)
             @click="selectPresetColor(color.id)"
           />
           <label class="custom-color" title="Pick any custom shirt color">
-            <input v-model="customHex" type="color" :value="activeColor.hex" />
+            <input type="color" :value="activeColor.hex" @input="customHex = $event.target.value" />
             <span>Custom</span>
           </label>
         </div>
