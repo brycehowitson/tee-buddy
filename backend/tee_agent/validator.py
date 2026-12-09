@@ -150,6 +150,7 @@ def _build_decisions_client() -> genai.Client:
     settings = get_settings()
     if settings.gemini_api_key:
         return genai.Client(
+            vertexai=False,
             api_key=settings.gemini_api_key,
             http_options={"api_version": "v1beta"},
         )

@@ -146,7 +146,11 @@ def _build_image_client(use_v1beta: bool) -> genai.Client:
     settings = get_settings()
     http_opts = {"api_version": "v1beta"} if use_v1beta else None
     if settings.gemini_api_key and "nano-banana" in settings.image_model_id:
-        return genai.Client(api_key=settings.gemini_api_key, http_options=http_opts)
+        return genai.Client(
+            vertexai=False,
+            api_key=settings.gemini_api_key,
+            http_options=http_opts,
+        )
     return genai.Client(
         vertexai=True,
         project=settings.project_id,
