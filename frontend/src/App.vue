@@ -1,5 +1,5 @@
 <script setup>
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import TemplateSelector from './components/TemplateSelector.vue'
 import DesignControls from './components/DesignControls.vue'
 import ShirtCompositor from './components/ShirtCompositor.vue'
@@ -16,10 +16,26 @@ const shirtColors = ref([])
 
 const selectedTemplateId = ref('retro-80s')
 const selectedColorId = ref('black')
+const customHex = ref('')
 const topic = ref('')
 const shirtText = ref('')
 const artNotes = ref('')
 const imageSize = ref('1K')
+const maxInkColors = ref(0)
+const inkColors = ref(['#f8fafc', '#f97316', '#38bdf8'])
+
+const activeShirtColor = computed(() => {
+  if (customHex.value) {
+    return { id: 'custom', name: customHex.value, hex: customHex.value }
+  }
+  return (
+    shirtColors.value.find((c) => c.id === selectedColorId.value) || {
+      id: 'black',
+      name: 'Jet Black',
+      hex: '#18181b',
+    }
+  )
+})
 
 const validating = ref(false)
 const generating = ref(false)
@@ -100,6 +116,10 @@ async function handleGenerate() {
       shirt_text: shirtText.value,
       art_direction_notes: artNotes.value,
       image_size: imageSize.value,
+      shirt_color_name: activeShirtColor.value.name,
+      shirt_color_hex: activeShirtColor.value.hex,
+      max_ink_colors: maxInkColors.value,
+      ink_colors: maxInkColors.value > 0 ? inkColors.value.slice(0, maxInkColors.value) : [],
     })
     validation.value = res.validation
     if (res.approved && res.design_png_base64) {
@@ -152,6 +172,9 @@ async function handleGenerate() {
           v-model:shirt-text="shirtText"
           v-model:art-notes="artNotes"
           v-model:image-size="imageSize"
+          v-model:max-ink-colors="maxInkColors"
+          v-model:ink-colors="inkColors"
+          :shirt-color="activeShirtColor"
           :validating="validating"
           :generating="generating"
           :validation="validation"
@@ -163,6 +186,7 @@ async function handleGenerate() {
       </div>
 
       <ShirtCompositor
+        v-model:custom-hex="customHex"
         :shirt-colors="shirtColors"
         :selected-color-id="selectedColorId"
         :design-png-base64="designPngBase64"

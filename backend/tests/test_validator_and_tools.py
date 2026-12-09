@@ -127,6 +127,21 @@ def test_build_image_prompt_modes():
     assert "#00FF00" in fallback_prompt
     assert "do not include any text" in fallback_prompt.lower()
 
+    spot_prompt = build_image_prompt(
+        tpl,
+        "mountain coffee pot",
+        "SLOW MORNINGS",
+        native_rgba=True,
+        shirt_color_name="Jet Black",
+        shirt_color_hex="#18181b",
+        max_ink_colors=2,
+        ink_colors=["#f8fafc", "#f97316"],
+    )
+    assert "Jet Black (#18181b)" in spot_prompt
+    assert "negative space" in spot_prompt.lower()
+    assert "2 flat spot ink colors" in spot_prompt
+    assert "#f8fafc, #f97316" in spot_prompt
+
 
 def test_ensure_rgba_png_strips_solid_background():
     img = Image.new("RGB", (120, 120), (0, 255, 0))

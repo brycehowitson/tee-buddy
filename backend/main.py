@@ -37,6 +37,10 @@ class DesignRequest(BaseModel):
     shirt_text: str = Field(default="", description="Optional short text to render on the shirt.")
     art_direction_notes: str = Field(default="", description="Optional extra art direction.")
     image_size: str = Field(default="", description="Optional output resolution: 1K, 2K, or 4K.")
+    shirt_color_name: str = Field(default="", description="Target garment color name (for negative-space contrast).")
+    shirt_color_hex: str = Field(default="", description="Target garment color hex (e.g., #18181b).")
+    max_ink_colors: int = Field(default=0, ge=0, le=3, description="0 for full color, or 1-3 for spot ink color limit.")
+    ink_colors: list[str] = Field(default_factory=list, description="Selected spot ink hex colors when limiting inks.")
 
 
 class GenerateResponse(BaseModel):
@@ -113,6 +117,10 @@ def generate_design(req: DesignRequest) -> GenerateResponse:
             shirt_text=req.shirt_text,
             art_direction_notes=req.art_direction_notes,
             image_size=req.image_size,
+            shirt_color_name=req.shirt_color_name,
+            shirt_color_hex=req.shirt_color_hex,
+            max_ink_colors=req.max_ink_colors,
+            ink_colors=req.ink_colors,
         )
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Image generation failed: {exc}") from exc

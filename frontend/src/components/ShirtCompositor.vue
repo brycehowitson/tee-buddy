@@ -4,19 +4,20 @@ import { computed, onMounted, ref, watch } from 'vue'
 const props = defineProps({
   shirtColors: { type: Array, required: true },
   selectedColorId: { type: String, required: true },
+  customHex: { type: String, default: '' },
   designPngBase64: { type: String, default: '' },
   generating: { type: Boolean, default: false },
   meta: { type: Object, default: null },
 })
 
-const emit = defineEmits(['select-color'])
+const emit = defineEmits(['select-color', 'update:customHex'])
 
 const canvasRef = ref(null)
 const designScale = ref(72) // percentage of print zone width
 const designOffsetX = ref(0) // horizontal offset in px
 const designOffsetY = ref(0) // vertical offset in px
+const previewZoom = ref(1) // 1.0x full shirt -> 2.75x close-up on artwork
 const blendInk = ref(true)
-const customHex = ref('')
 
 // PSD mockup layers (auto-detected from /mockup/*.png)
 const psdMode = ref(false)
@@ -34,13 +35,13 @@ const mockupLayers = {
 let loadedDesignImg = null
 
 const activeColor = computed(() => {
-  if (customHex.value) {
+  if (props.customHex) {
     return {
       id: 'custom',
-      name: customHex.value,
-      hex: customHex.value,
+      name: props.customHex,
+      hex: props.customHex,
       shadow: '#09090b',
-      highlight: customHex.value,
+      highlight: props.customHex,
     }
   }
   return (
@@ -53,6 +54,11 @@ const activeColor = computed(() => {
     }
   )
 })
+
+const canvasZoomStyle = computed(() => ({
+  transform: `scale(${previewZoom.value})`,
+  transformOrigin: '50% 44%',
+}))
 
 function loadOptionalImage(url) {
   return new Promise((resolve) => {
@@ -424,7 +430,7 @@ function renderCanvas() {
 }
 
 function selectPresetColor(colorId) {
-  customHex.value = ''
+  emit('update:customHex', '')
   emit('select-color', colorId)
 }
 
@@ -463,7 +469,7 @@ watch(
 )
 
 watch(
-  [() => props.selectedColorId, customHex, designScale, designOffsetX, designOffsetY, blendInk, wrinkleWarp],
+  [() => props.selectedColorId, () => props.customHex, designScale, designOffsetX, designOffsetY, blendInk, wrinkleWarp],
   renderCanvas
 )
 
@@ -485,7 +491,29 @@ onMounted(detectPsdMockupLayers)
     </div>
 
     <div class="canvas-stage">
-      <canvas ref="canvasRef" width="720" height="760" class="shirt-canvas" />
+      <canvas
+        ref="canvasRef"
+        width="720"
+        height="760"
+        class="shirt-canvas"
+        :style="canvasZoomStyle"
+      />
+      <div class="zoom-bar">
+        <button
+          v-for="preset in [
+            { label: '1× Fit', val: 1 },
+            { label: '1.75× Chest', val: 1.75 },
+            { label: '2.5× Detail', val: 2.5 },
+          ]"
+          :key="preset.val"
+          type="button"
+          class="zoom-btn"
+          :class="{ active: Math.abs(previewZoom - preset.val) < 0.05 }"
+          @click="previewZoom = preset.val"
+        >
+          {{ preset.label }}
+        </button>
+      </div>
       <div v-if="generating" class="loading-overlay">
         <div class="spinner" />
         <p>Generating transparent RGBA artwork...</p>
@@ -494,7 +522,7 @@ onMounted(detectPsdMockupLayers)
 
     <div class="controls-bar">
       <div class="control-group">
-        <span class="control-label">Shirt Color (Instant · $0 AI cost)</span>
+        <span class="control-label">Shirt Color (Instant · $0 AI cost · Sent as Negative Space)</span>
         <div class="color-row">
           <button
             v-for="color in shirtColors"
@@ -507,7 +535,7 @@ onMounted(detectPsdMockupLayers)
             @click="selectPresetColor(color.id)"
           />
           <label class="custom-color" title="Pick any custom shirt color">
-            <input type="color" :value="activeColor.hex" @input="customHex = $event.target.value" />
+            <input type="color" :value="activeColor.hex" @input="emit('update:customHex', $event.target.value)" />
             <span>Custom</span>
           </label>
         </div>
@@ -515,7 +543,12 @@ onMounted(detectPsdMockupLayers)
 
       <div class="sliders-row">
         <label class="slider-item">
-          <span>Size ({{ designScale }}%)</span>
+          <span>Zoom ({{ previewZoom.toFixed(2) }}×)</span>
+          <input v-model.number="previewZoom" type="range" min="1" max="2.75" step="0.05" />
+        </label>
+
+        <label class="slider-item">
+          <span>Artwork Size ({{ designScale }}%)</span>
           <input v-model.number="designScale" type="range" min="40" max="115" />
         </label>
 
@@ -614,6 +647,35 @@ onMounted(detectPsdMockupLayers)
   display: block;
   width: 100%;
   height: auto;
+  transition: transform 0.16s ease-out;
+}
+
+.zoom-bar {
+  position: absolute;
+  bottom: 10px;
+  right: 10px;
+  display: flex;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 999px;
+  background: rgba(15, 17, 23, 0.78);
+  backdrop-filter: blur(6px);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+}
+
+.zoom-btn {
+  padding: 4px 9px;
+  border-radius: 999px;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.zoom-btn.active {
+  background: var(--accent);
+  color: #fff;
 }
 
 .loading-overlay {
@@ -707,7 +769,7 @@ onMounted(detectPsdMockupLayers)
 
 .sliders-row {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(2, 1fr);
   gap: 12px;
 }
 

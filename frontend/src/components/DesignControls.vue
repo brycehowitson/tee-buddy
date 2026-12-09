@@ -6,6 +6,9 @@ const props = defineProps({
   shirtText: { type: String, required: true },
   artNotes: { type: String, required: true },
   imageSize: { type: String, default: '1K' },
+  maxInkColors: { type: Number, default: 0 },
+  inkColors: { type: Array, default: () => ['#f8fafc', '#f97316', '#38bdf8'] },
+  shirtColor: { type: Object, default: () => ({ name: 'Jet Black', hex: '#18181b' }) },
   validating: { type: Boolean, default: false },
   generating: { type: Boolean, default: false },
   validation: { type: Object, default: null },
@@ -17,10 +20,18 @@ const emit = defineEmits([
   'update:shirtText',
   'update:artNotes',
   'update:imageSize',
+  'update:maxInkColors',
+  'update:inkColors',
   'validate',
   'generate',
   'apply-suggestion',
 ])
+
+function updateInkColor(index, hex) {
+  const next = [...props.inkColors]
+  next[index] = hex
+  emit('update:inkColors', next)
+}
 
 const textWordCount = computed(() => {
   return props.shirtText.trim() ? props.shirtText.trim().split(/\s+/).length : 0
@@ -75,6 +86,53 @@ const textWordCount = computed(() => {
           @input="emit('update:artNotes', $event.target.value)"
         />
       </label>
+
+      <div class="field">
+        <span class="label-row">
+          <span>Ink Color Limit (Screen Print)</span>
+          <span class="sub">Shirt fabric acts as negative space</span>
+        </span>
+        <div class="size-pills">
+          <button
+            v-for="opt in [
+              { label: 'Full Color', value: 0 },
+              { label: '1 Color', value: 1 },
+              { label: '2 Colors', value: 2 },
+              { label: '3 Colors', value: 3 },
+            ]"
+            :key="opt.value"
+            type="button"
+            class="size-pill"
+            :class="{ active: maxInkColors === opt.value }"
+            @click="emit('update:maxInkColors', opt.value)"
+          >
+            {{ opt.label }}
+          </button>
+        </div>
+
+        <div class="ink-palette-bar">
+          <span class="neg-space-chip" :title="`Sent to model as transparent negative space`">
+            <span class="mini-swatch" :style="{ backgroundColor: shirtColor.hex }" />
+            Base: {{ shirtColor.name }}
+          </span>
+
+          <template v-if="maxInkColors > 0">
+            <label
+              v-for="idx in maxInkColors"
+              :key="idx"
+              class="ink-picker"
+              :title="`Pick Ink #${idx}`"
+            >
+              <input
+                type="color"
+                :value="inkColors[idx - 1] || '#ffffff'"
+                @input="updateInkColor(idx - 1, $event.target.value)"
+              />
+              <span>Ink {{ idx }}</span>
+            </label>
+          </template>
+        </div>
+      </div>
 
       <div class="field">
         <span class="label-row">
@@ -255,6 +313,49 @@ textarea:focus {
   border-color: var(--accent);
   color: var(--text);
   background: rgba(99, 102, 241, 0.18);
+}
+
+.ink-palette-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 6px;
+}
+
+.neg-space-chip,
+.ink-picker {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.mini-swatch {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  flex-shrink: 0;
+}
+
+.ink-picker {
+  cursor: pointer;
+  color: var(--text);
+}
+
+.ink-picker input[type='color'] {
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  cursor: pointer;
 }
 
 .gate-box {

@@ -20,6 +20,10 @@ def build_image_prompt(
     shirt_text: str = "",
     art_direction_notes: str = "",
     native_rgba: bool = False,
+    shirt_color_name: str = "",
+    shirt_color_hex: str = "",
+    max_ink_colors: int = 0,
+    ink_colors: list[str] | None = None,
 ) -> str:
     """Compose a focused print-ready t-shirt graphic prompt."""
     parts = [
@@ -35,12 +39,36 @@ def build_image_prompt(
     else:
         parts.append("Do not include any text or lettering in the graphic.")
 
+    if shirt_color_name or shirt_color_hex:
+        shirt_desc = f"{shirt_color_name} ({shirt_color_hex})" if (shirt_color_name and shirt_color_hex) else (shirt_color_name or shirt_color_hex)
+        parts.append(
+            f"Target garment color: {shirt_desc}. Design for strong contrast against this shirt color, "
+            "and leave interior cutouts and background areas completely transparent so the shirt fabric "
+            "itself acts as negative space and part of the composition."
+        )
+
+    if max_ink_colors in (1, 2, 3):
+        clean_inks = [c.strip() for c in (ink_colors or []) if c and c.strip()][:max_ink_colors]
+        noun = "color" if max_ink_colors == 1 else "colors"
+        if clean_inks:
+            ink_list = ", ".join(clean_inks)
+            parts.append(
+                f"Screen-print ink limit: Strictly use ONLY {max_ink_colors} flat spot ink {noun}: {ink_list}. "
+                "Do not introduce extra colors or smooth photographic gradients—use crisp vector shapes, "
+                "bold linework, or halftone dots, letting the transparent negative space (shirt fabric) act as an extra color."
+            )
+        else:
+            parts.append(
+                f"Screen-print ink limit: Strictly limit the artwork to at most {max_ink_colors} flat spot ink {noun} "
+                "that contrast cleanly against the shirt fabric. Avoid gradients and use transparent negative space as an extra color."
+            )
+
     if art_direction_notes.strip():
         parts.append(f"Additional art direction: {art_direction_notes.strip()}.")
 
     if native_rgba:
         parts.append(
-            "Output a clean RGBA image with a fully transparent background (alpha = 0 outside the artwork). "
+            "Output a clean RGBA image with a fully transparent background (alpha = 0 outside the artwork and in negative-space cutouts). "
             "Do NOT draw a t-shirt, mockup, frame, or checkerboard background—only the isolated graphic."
         )
     else:
@@ -165,6 +193,10 @@ def generate_rgba_design(
     shirt_text: str = "",
     art_direction_notes: str = "",
     image_size: str = "",
+    shirt_color_name: str = "",
+    shirt_color_hex: str = "",
+    max_ink_colors: int = 0,
+    ink_colors: list[str] | None = None,
 ) -> dict:
     """Call Nano Banana 3 (v1beta Interactions API with native RGBA) or fallback Gemini Image model."""
     template = get_template(template_id)
@@ -186,6 +218,10 @@ def generate_rgba_design(
         shirt_text=shirt_text,
         art_direction_notes=art_direction_notes,
         native_rgba=settings.image_native_rgba,
+        shirt_color_name=shirt_color_name,
+        shirt_color_hex=shirt_color_hex,
+        max_ink_colors=max_ink_colors,
+        ink_colors=ink_colors,
     )
 
     raw_bytes: bytes | None = None
