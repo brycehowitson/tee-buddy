@@ -751,3 +751,5 @@ onMounted(detectPsdMockupLayers)
     grid-template-columns: 1fr;
   }
 }
+</style>
+
