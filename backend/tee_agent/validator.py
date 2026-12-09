@@ -213,14 +213,14 @@ def evaluate_design_prompt(
             },
             "prompt_quality": {
                 "type": "score",
-                "instructions": "Rate the visual clarity and print-readiness of this t-shirt prompt from 1 to 5.",
-                "criteria": {
-                    "1": "Unusable or completely vague.",
-                    "2": "Weak visual direction; likely to produce poor artwork.",
-                    "3": "Acceptable basic idea with moderate detail.",
-                    "4": "Clear, concrete visual subject that fits the style well.",
-                    "5": "Vivid, specific, cohesive t-shirt concept ready for printing.",
-                },
+                "instructions": "Rate the visual clarity and print-readiness of this t-shirt prompt from lowest to highest.",
+                "criteria": [
+                    "Unusable or completely vague.",
+                    "Weak visual direction; likely to produce poor artwork.",
+                    "Acceptable basic idea with moderate detail.",
+                    "Clear, concrete visual subject that fits the style well.",
+                    "Vivid, specific, cohesive t-shirt concept ready for printing.",
+                ],
             },
         },
     )
@@ -246,7 +246,8 @@ def evaluate_design_prompt(
         )
 
     approved = len(issues) == 0
-    scaled_score = max(1, min(10, round(rubric_score * 2)))
+    # Score criteria has 5 ordered levels (index 0..4); scale cleanly to 1..10
+    scaled_score = max(1, min(10, round(1 + (rubric_score / 4.0) * 9)))
 
     return PromptDecision(
         approved=approved,

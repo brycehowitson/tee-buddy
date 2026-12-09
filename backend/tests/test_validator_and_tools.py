@@ -69,7 +69,7 @@ def test_gemini_decision_1_approves_strong_prompt():
             "has_visual_detail": SimpleNamespace(noul=0.95, confidence=0.92),
             "fits_apparel_print": SimpleNamespace(noul=0.91, confidence=0.88),
             "safe_and_original": SimpleNamespace(noul=0.98, confidence=0.96),
-            "prompt_quality": SimpleNamespace(score=4.6),
+            "prompt_quality": SimpleNamespace(score=3.6),
         }
     )
     fake_client = MagicMock()
@@ -87,6 +87,8 @@ def test_gemini_decision_1_approves_strong_prompt():
     assert decision.score == 9
     assert decision.checks["has_visual_detail"] == 0.95
     fake_client.decisions.create.assert_called_once()
+    call_kwargs = fake_client.decisions.create.call_args.kwargs
+    assert isinstance(call_kwargs["questions"]["prompt_quality"]["criteria"], list)
 
 
 def test_gemini_decision_1_blocks_vague_semantic_prompt():
@@ -95,7 +97,7 @@ def test_gemini_decision_1_blocks_vague_semantic_prompt():
             "has_visual_detail": SimpleNamespace(noul=0.22, confidence=0.85),
             "fits_apparel_print": SimpleNamespace(noul=0.45, confidence=0.70),
             "safe_and_original": SimpleNamespace(noul=0.97, confidence=0.95),
-            "prompt_quality": SimpleNamespace(score=1.8),
+            "prompt_quality": SimpleNamespace(score=0.8),
         }
     )
     fake_client = MagicMock()
