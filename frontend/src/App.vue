@@ -22,20 +22,7 @@ const shirtText = ref('')
 const artNotes = ref('')
 const imageSize = ref('1K')
 const maxInkColors = ref(0)
-const inkColors = ref(['#f8fafc', '#f97316', '#38bdf8'])
-
-const activeShirtColor = computed(() => {
-  if (customHex.value) {
-    return { id: 'custom', name: customHex.value, hex: customHex.value }
-  }
-  return (
-    shirtColors.value.find((c) => c.id === selectedColorId.value) || {
-      id: 'black',
-      name: 'Jet Black',
-      hex: '#18181b',
-    }
-  )
-})
+const inkColors = ref(['#f7f7f5', '#c81e1e', '#e8b923'])
 
 const validating = ref(false)
 const generating = ref(false)
@@ -43,6 +30,19 @@ const validation = ref(null)
 const errorMessage = ref('')
 const designPngBase64 = ref('')
 const designMeta = ref(null)
+
+const activeShirtColor = computed(() => {
+  if (customHex.value) {
+    return { id: 'custom', name: customHex.value.toUpperCase(), hex: customHex.value }
+  }
+  return (
+    shirtColors.value.find((c) => c.id === selectedColorId.value) || {
+      id: 'black',
+      name: 'Black',
+      hex: '#161616',
+    }
+  )
+})
 
 onMounted(async () => {
   try {
@@ -74,6 +74,7 @@ function handleUseExample(tpl) {
   shirtText.value = tpl.example_text
   if (tpl.recommended_shirts?.length) {
     selectedColorId.value = tpl.recommended_shirts[0]
+    customHex.value = ''
   }
   validation.value = null
   errorMessage.value = ''
@@ -141,25 +142,36 @@ async function handleGenerate() {
 </script>
 
 <template>
-  <div class="app-shell">
-    <header class="topbar">
-      <div class="brand">
-        <div class="brand-mark">T</div>
-        <div>
-          <h1>Tee-Buddy Studio</h1>
-          <p>Google Cloud Vertex AI · ADK Agent · In-Browser RGBA Compositor</p>
-        </div>
+  <div class="studio-page">
+    <header class="masthead">
+      <div class="masthead-left">
+        <span class="wordmark">TEE BUDDY</span>
+        <span class="masthead-divider" aria-hidden="true">/</span>
+        <span class="masthead-spec">Style 2001 Fine Jersey Print Studio</span>
       </div>
 
-      <div v-if="health" class="status-pills">
-        <span class="pill">Project: <strong>{{ health.project_id || 'unset' }}</strong></span>
-        <span class="pill">Gate: <strong>{{ health.models?.decision }}</strong></span>
-        <span class="pill">Image: <strong>{{ health.models?.image }}</strong></span>
+      <div class="masthead-right tabular">
+        <span v-if="designMeta?.width" class="spec-item">
+          {{ designMeta.width }}×{{ designMeta.height }} RGBA
+        </span>
+        <span class="spec-item">100% Cotton Blank</span>
       </div>
     </header>
 
-    <main class="studio-grid">
-      <div class="stack">
+    <main class="workspace">
+      <div class="stage-column">
+        <ShirtCompositor
+          v-model:custom-hex="customHex"
+          :shirt-colors="shirtColors"
+          :selected-color-id="selectedColorId"
+          :design-png-base64="designPngBase64"
+          :generating="generating"
+          :meta="designMeta"
+          @select-color="selectedColorId = $event"
+        />
+      </div>
+
+      <div class="inspector-column">
         <TemplateSelector
           :templates="templates"
           :selected-id="selectedTemplateId"
@@ -183,17 +195,123 @@ async function handleGenerate() {
           @generate="handleGenerate"
           @apply-suggestion="handleApplySuggestion"
         />
-      </div>
 
-      <ShirtCompositor
-        v-model:custom-hex="customHex"
-        :shirt-colors="shirtColors"
-        :selected-color-id="selectedColorId"
-        :design-png-base64="designPngBase64"
-        :generating="generating"
-        :meta="designMeta"
-        @select-color="selectedColorId = $event"
-      />
+        <footer v-if="health" class="spec-colophon tabular">
+          <span>Los Angeles Print Format</span>
+          <span>{{ health.models?.image || 'Studio Engine' }}</span>
+        </footer>
+      </div>
     </main>
   </div>
 </template>
+
+<style scoped>
+.studio-page {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--paper);
+}
+
+.masthead {
+  height: 54px;
+  padding: 0 24px;
+  border-bottom: 1px solid var(--rule-strong);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  background: var(--paper);
+  position: sticky;
+  top: 0;
+  z-index: 20;
+}
+
+.masthead-left {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  min-width: 0;
+}
+
+.wordmark {
+  font-size: 20px;
+  font-weight: 800;
+  letter-spacing: -0.04em;
+  line-height: 1;
+  color: var(--ink);
+  white-space: nowrap;
+}
+
+.masthead-divider {
+  color: var(--rule);
+  font-weight: 400;
+}
+
+.masthead-spec {
+  font-size: 12px;
+  color: var(--ink-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.masthead-right {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--ink-secondary);
+  white-space: nowrap;
+}
+
+.workspace {
+  flex: 1;
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(360px, 0.85fr);
+  align-items: start;
+}
+
+.stage-column {
+  border-right: 1px solid var(--rule-strong);
+  position: sticky;
+  top: 54px;
+  background: var(--paper);
+}
+
+.inspector-column {
+  display: flex;
+  flex-direction: column;
+  background: var(--paper);
+}
+
+.spec-colophon {
+  padding: 16px 28px 28px;
+  border-top: 1px solid var(--rule);
+  display: flex;
+  justify-content: space-between;
+  font-size: 11px;
+  color: var(--ink-muted);
+  letter-spacing: 0.03em;
+}
+
+@media (max-width: 980px) {
+  .workspace {
+    grid-template-columns: 1fr;
+  }
+
+  .stage-column {
+    position: static;
+    border-right: none;
+    border-bottom: 1px solid var(--rule-strong);
+  }
+
+  .masthead-spec,
+  .masthead-divider {
+    display: none;
+  }
+}
+</style>

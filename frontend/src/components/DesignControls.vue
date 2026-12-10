@@ -7,8 +7,8 @@ const props = defineProps({
   artNotes: { type: String, required: true },
   imageSize: { type: String, default: '1K' },
   maxInkColors: { type: Number, default: 0 },
-  inkColors: { type: Array, default: () => ['#f8fafc', '#f97316', '#38bdf8'] },
-  shirtColor: { type: Object, default: () => ({ name: 'Jet Black', hex: '#18181b' }) },
+  inkColors: { type: Array, default: () => ['#f7f7f5', '#c81e1e', '#e8b923'] },
+  shirtColor: { type: Object, default: () => ({ name: 'Black', hex: '#161616' }) },
   validating: { type: Boolean, default: false },
   generating: { type: Boolean, default: false },
   validation: { type: Object, default: null },
@@ -27,82 +27,84 @@ const emit = defineEmits([
   'apply-suggestion',
 ])
 
+const textWordCount = computed(() => {
+  return props.shirtText.trim() ? props.shirtText.trim().split(/\s+/).length : 0
+})
+
 function updateInkColor(index, hex) {
   const next = [...props.inkColors]
   next[index] = hex
   emit('update:inkColors', next)
 }
-
-const textWordCount = computed(() => {
-  return props.shirtText.trim() ? props.shirtText.trim().split(/\s+/).length : 0
-})
 </script>
 
 <template>
-  <section class="panel">
-    <div class="panel-title">
-      <span>2. Describe Your Design</span>
-      <span class="gate-tag">Deterministic + Gemini Decision 1</span>
+  <section class="spec-section">
+    <div class="section-head">
+      <h2>Artwork Brief</h2>
+      <span class="head-note">Pre-flight checked before print</span>
     </div>
 
     <div class="form-stack">
       <label class="field">
         <span class="label-row">
-          <span>Topic / Visual Scene</span>
-          <span class="sub">Be concrete (subject, action, details)</span>
+          <span>Subject &amp; Scene</span>
+          <span class="sub">Describe concrete imagery</span>
         </span>
         <textarea
           rows="3"
           :value="topic"
-          placeholder="e.g., A determined raccoon holding a wrench inside a glowing vintage badge"
+          placeholder="e.g., A determined raccoon holding a wrench inside a vintage crest"
           @input="emit('update:topic', $event.target.value)"
         />
       </label>
 
-      <label class="field">
-        <span class="label-row">
-          <span>Shirt Text (Optional)</span>
-          <span class="sub" :class="{ warn: textWordCount > 6 }">
-            {{ textWordCount }} / 6 words recommended
+      <div class="two-col-fields">
+        <label class="field">
+          <span class="label-row">
+            <span>Shirt Text</span>
+            <span class="sub tabular" :class="{ warn: textWordCount > 6 }">
+              {{ textWordCount }}/6 words
+            </span>
           </span>
-        </span>
-        <input
-          type="text"
-          :value="shirtText"
-          placeholder="e.g., MIDNIGHT GARAGE"
-          @input="emit('update:shirtText', $event.target.value)"
-        />
-      </label>
+          <input
+            type="text"
+            :value="shirtText"
+            placeholder="Optional — e.g., MIDNIGHT GARAGE"
+            @input="emit('update:shirtText', $event.target.value)"
+          />
+        </label>
 
-      <label class="field">
-        <span class="label-row">
-          <span>Extra Art Notes (Optional)</span>
-          <span class="sub">Colors, mood, or layout tweaks</span>
-        </span>
-        <input
-          type="text"
-          :value="artNotes"
-          placeholder="e.g., warm amber highlights, centered emblem"
-          @input="emit('update:artNotes', $event.target.value)"
-        />
-      </label>
+        <label class="field">
+          <span class="label-row">
+            <span>Art Notes</span>
+            <span class="sub">Optional</span>
+          </span>
+          <input
+            type="text"
+            :value="artNotes"
+            placeholder="e.g., bold outline, distressed"
+            @input="emit('update:artNotes', $event.target.value)"
+          />
+        </label>
+      </div>
 
       <div class="field">
         <span class="label-row">
-          <span>Ink Color Limit (Screen Print)</span>
-          <span class="sub">Shirt fabric acts as negative space</span>
+          <span>Screen Print Inks</span>
+          <span class="sub">Garment color used as negative space</span>
         </span>
-        <div class="size-pills">
+        <div class="segmented-bar">
           <button
             v-for="opt in [
               { label: 'Full Color', value: 0 },
-              { label: '1 Color', value: 1 },
-              { label: '2 Colors', value: 2 },
-              { label: '3 Colors', value: 3 },
+              { label: '1 Ink', value: 1 },
+              { label: '2 Inks', value: 2 },
+              { label: '3 Inks', value: 3 },
             ]"
             :key="opt.value"
             type="button"
-            class="size-pill"
+            class="seg-btn"
             :class="{ active: maxInkColors === opt.value }"
             @click="emit('update:maxInkColors', opt.value)"
           >
@@ -110,18 +112,18 @@ const textWordCount = computed(() => {
           </button>
         </div>
 
-        <div class="ink-palette-bar">
-          <span class="neg-space-chip" :title="`Sent to model as transparent negative space`">
-            <span class="mini-swatch" :style="{ backgroundColor: shirtColor.hex }" />
-            Base: {{ shirtColor.name }}
+        <div class="ink-strip">
+          <span class="base-chip" title="Passed to the model as transparent negative space">
+            <span class="swatch-sq" :style="{ backgroundColor: shirtColor.hex }" />
+            <span>Ground: <strong>{{ shirtColor.name }}</strong></span>
           </span>
 
           <template v-if="maxInkColors > 0">
             <label
               v-for="idx in maxInkColors"
               :key="idx"
-              class="ink-picker"
-              :title="`Pick Ink #${idx}`"
+              class="ink-chip"
+              :title="`Select Ink ${idx}`"
             >
               <input
                 type="color"
@@ -136,15 +138,15 @@ const textWordCount = computed(() => {
 
       <div class="field">
         <span class="label-row">
-          <span>Output Resolution (Nano Banana 3)</span>
-          <span class="sub">1K is fastest/cheapest · 2K/4K for print</span>
+          <span>Print Resolution</span>
+          <span class="sub">1K draft · 2K–4K production</span>
         </span>
-        <div class="size-pills">
+        <div class="segmented-bar">
           <button
             v-for="sz in ['1K', '2K', '4K']"
             :key="sz"
             type="button"
-            class="size-pill"
+            class="seg-btn tabular"
             :class="{ active: imageSize === sz }"
             @click="emit('update:imageSize', sz)"
           >
@@ -160,7 +162,7 @@ const textWordCount = computed(() => {
           :disabled="validating || generating"
           @click="emit('validate')"
         >
-          {{ validating ? 'Checking...' : 'Check Prompt First' }}
+          {{ validating ? 'Checking...' : 'Check Prompt' }}
         </button>
 
         <button
@@ -169,26 +171,26 @@ const textWordCount = computed(() => {
           :disabled="validating || generating"
           @click="emit('generate')"
         >
-          {{ generating ? 'Generating RGBA Design...' : 'Generate Shirt Design' }}
+          {{ generating ? 'Generating Artwork...' : 'Generate Artwork' }}
         </button>
       </div>
 
-      <!-- Flash-Lite Decision Gate Feedback -->
       <div
         v-if="validation"
-        class="gate-box"
-        :class="validation.approved ? 'gate-pass' : 'gate-block'"
+        class="verdict-box"
+        :class="validation.approved ? 'verdict-ok' : 'verdict-warn'"
+        role="status"
       >
-        <div class="gate-header">
+        <div class="verdict-top">
           <strong>
-            {{ validation.approved ? 'Prompt Approved' : 'Blocked Before Image Gen (Credits Saved)' }}
+            {{ validation.approved ? 'Ready to Print' : 'Needs Revision Before Print' }}
           </strong>
-          <span class="score">Score: {{ validation.score }}/10</span>
+          <span class="tabular verdict-score">{{ validation.score }}/10</span>
         </div>
-        <p class="gate-reason">{{ validation.reasoning }}</p>
+        <p class="verdict-reason">{{ validation.reasoning }}</p>
 
-        <div v-if="validation.checks && Object.keys(validation.checks).length" class="checks-row">
-          <span v-for="(prob, key) in validation.checks" :key="key" class="check-chip">
+        <div v-if="validation.checks && Object.keys(validation.checks).length" class="metrics-row tabular">
+          <span v-for="(prob, key) in validation.checks" :key="key" class="metric-item">
             {{ key.replace(/_/g, ' ') }}: <strong>{{ Math.round(prob * 100) }}%</strong>
           </span>
         </div>
@@ -199,19 +201,18 @@ const textWordCount = computed(() => {
 
         <div
           v-if="!validation.approved && (validation.suggested_topic || validation.suggested_text)"
-          class="suggestion-box"
+          class="suggestion-block"
         >
-          <div class="suggestion-label">AI Suggestion:</div>
           <div v-if="validation.suggested_topic" class="suggestion-line">
-            <strong>Topic:</strong> {{ validation.suggested_topic }}
+            <strong>Suggested subject:</strong> {{ validation.suggested_topic }}
           </div>
           <div v-if="validation.suggested_text" class="suggestion-line">
-            <strong>Text:</strong> {{ validation.suggested_text }}
+            <strong>Suggested text:</strong> {{ validation.suggested_text }}
           </div>
           <button
             type="button"
             class="btn btn-secondary btn-sm"
-            style="margin-top: 8px"
+            style="margin-top: 10px"
             @click="emit('apply-suggestion')"
           >
             Apply Suggestion
@@ -219,7 +220,7 @@ const textWordCount = computed(() => {
         </div>
       </div>
 
-      <div v-if="errorMessage" class="error-box">
+      <div v-if="errorMessage" class="error-box" role="alert">
         {{ errorMessage }}
       </div>
     </div>
@@ -227,19 +228,47 @@ const textWordCount = computed(() => {
 </template>
 
 <style scoped>
-.gate-tag {
+.spec-section {
+  padding: 24px 28px 28px;
+}
+
+.section-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  margin-bottom: 16px;
+}
+
+.section-head h2 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--ink);
+}
+
+.head-note {
   font-size: 11px;
-  font-weight: 500;
-  color: #a5b4fc;
-  background: rgba(99, 102, 241, 0.14);
-  padding: 3px 8px;
-  border-radius: 999px;
+  color: var(--ink-muted);
 }
 
 .form-stack {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 18px;
+}
+
+.two-col-fields {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+
+@media (max-width: 560px) {
+  .two-col-fields {
+    grid-template-columns: 1fr;
+  }
 }
 
 .field {
@@ -251,71 +280,81 @@ const textWordCount = computed(() => {
 .label-row {
   display: flex;
   justify-content: space-between;
-  font-size: 13px;
-  font-weight: 500;
+  align-items: baseline;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  color: var(--ink);
 }
 
 .sub {
   font-size: 11px;
-  color: var(--muted);
   font-weight: 400;
+  color: var(--ink-muted);
 }
 
 .sub.warn {
-  color: var(--warn);
-}
-
-input,
-textarea {
-  width: 100%;
-  background: var(--surface-2);
-  border: 1px solid var(--border);
-  border-radius: 9px;
-  color: var(--text);
-  padding: 10px 12px;
-  font-size: 14px;
-  resize: vertical;
-}
-
-input:focus,
-textarea:focus {
-  outline: none;
-  border-color: var(--accent);
-}
-
-.actions {
-  display: flex;
-  gap: 10px;
-  flex-wrap: wrap;
-}
-
-.actions .btn-primary {
-  flex: 1;
-}
-
-.size-pills {
-  display: flex;
-  gap: 8px;
-}
-
-.size-pill {
-  flex: 1;
-  padding: 7px 10px;
-  border-radius: 8px;
-  border: 1px solid var(--border);
-  background: var(--surface-2);
-  color: var(--muted);
-  font-size: 12px;
+  color: var(--signal);
   font-weight: 600;
 }
 
-.size-pill.active {
-  border-color: var(--accent);
-  color: var(--text);
-  background: rgba(99, 102, 241, 0.18);
+input[type='text'],
+textarea {
+  width: 100%;
+  background: var(--paper);
+  border: 1px solid var(--rule-strong);
+  border-radius: 0;
+  color: var(--ink);
+  padding: 10px 12px;
+  font-size: 14px;
+  line-height: 1.4;
+  resize: vertical;
+  transition: background-color var(--transition);
 }
 
-.ink-palette-bar {
+input[type='text']::placeholder,
+textarea::placeholder {
+  color: var(--ink-muted);
+}
+
+input[type='text']:focus,
+textarea:focus {
+  background: var(--surface-tint);
+}
+
+.segmented-bar {
+  display: flex;
+  border: 1px solid var(--rule-strong);
+}
+
+.seg-btn {
+  flex: 1;
+  padding: 9px 10px;
+  border: none;
+  border-right: 1px solid var(--rule-strong);
+  background: var(--paper);
+  color: var(--ink);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  transition: background-color var(--transition), color var(--transition);
+}
+
+.seg-btn:last-child {
+  border-right: none;
+}
+
+.seg-btn:hover:not(.active) {
+  background: var(--surface-tint);
+}
+
+.seg-btn.active {
+  background: var(--ink);
+  color: var(--paper);
+}
+
+.ink-strip {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -323,125 +362,129 @@ textarea:focus {
   margin-top: 6px;
 }
 
-.neg-space-chip,
-.ink-picker {
+.base-chip,
+.ink-chip {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 4px 10px;
-  border-radius: 999px;
-  border: 1px solid var(--border);
-  background: var(--surface-2);
+  gap: 7px;
+  padding: 5px 10px;
+  border: 1px solid var(--rule);
+  background: var(--surface-tint);
   font-size: 11px;
-  color: var(--muted);
+  color: var(--ink-secondary);
 }
 
-.mini-swatch {
+.base-chip strong {
+  color: var(--ink);
+}
+
+.swatch-sq {
   width: 12px;
   height: 12px;
-  border-radius: 50%;
-  border: 1px solid rgba(255, 255, 255, 0.35);
+  border: 1px solid rgba(0, 0, 0, 0.25);
   flex-shrink: 0;
 }
 
-.ink-picker {
+.ink-chip {
   cursor: pointer;
-  color: var(--text);
+  border-color: var(--rule-strong);
+  background: var(--paper);
+  color: var(--ink);
+  font-weight: 600;
 }
 
-.ink-picker input[type='color'] {
+.ink-chip input[type='color'] {
   width: 16px;
   height: 16px;
   padding: 0;
-  border: none;
+  border: 1px solid var(--rule-strong);
   background: transparent;
   cursor: pointer;
 }
 
-.gate-box {
-  padding: 14px;
-  border-radius: 10px;
+.actions {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 10px;
+  padding-top: 4px;
+}
+
+@media (max-width: 480px) {
+  .actions {
+    grid-template-columns: 1fr;
+  }
+}
+
+.verdict-box {
+  padding: 14px 16px;
   border: 1px solid;
   font-size: 13px;
 }
 
-.gate-pass {
-  background: rgba(34, 197, 94, 0.08);
-  border-color: rgba(34, 197, 94, 0.35);
+.verdict-ok {
+  background: var(--ok-bg);
+  border-color: var(--ok-border);
+  color: var(--ok-ink);
 }
 
-.gate-block {
-  background: rgba(245, 158, 11, 0.08);
-  border-color: rgba(245, 158, 11, 0.4);
+.verdict-warn {
+  background: var(--warn-bg);
+  border-color: var(--warn-border);
+  color: var(--warn-ink);
 }
 
-.gate-header {
+.verdict-top {
   display: flex;
   justify-content: space-between;
-  align-items: center;
+  align-items: baseline;
   margin-bottom: 4px;
-}
-
-.score {
   font-size: 12px;
-  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
 }
 
-.gate-reason {
+.verdict-score {
+  font-weight: 800;
+}
+
+.verdict-reason {
   margin: 0;
-  color: var(--muted);
+  font-size: 13px;
 }
 
-.checks-row {
+.metrics-row {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 12px;
   margin-top: 8px;
-}
-
-.check-chip {
+  padding-top: 8px;
+  border-top: 1px solid rgba(0, 0, 0, 0.12);
   font-size: 11px;
-  padding: 2px 8px;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.06);
-  color: var(--muted);
   text-transform: capitalize;
-}
-
-.check-chip strong {
-  color: var(--text);
 }
 
 .issue-list {
   margin: 8px 0 0;
   padding-left: 18px;
-  color: #fde68a;
-}
-
-.suggestion-box {
-  margin-top: 10px;
-  padding-top: 10px;
-  border-top: 1px dashed rgba(255, 255, 255, 0.14);
-}
-
-.suggestion-label {
-  font-size: 11px;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  color: var(--muted);
-  margin-bottom: 4px;
-}
-
-.suggestion-line {
   font-size: 12px;
 }
 
+.suggestion-block {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid rgba(0, 0, 0, 0.14);
+  font-size: 12px;
+}
+
+.suggestion-line + .suggestion-line {
+  margin-top: 4px;
+}
+
 .error-box {
-  padding: 12px;
-  border-radius: 9px;
-  background: rgba(239, 68, 68, 0.12);
-  border: 1px solid rgba(239, 68, 68, 0.4);
-  color: #fecaca;
+  padding: 12px 14px;
+  border: 1px solid var(--err-border);
+  background: var(--err-bg);
+  color: var(--err-ink);
   font-size: 13px;
 }
 </style>

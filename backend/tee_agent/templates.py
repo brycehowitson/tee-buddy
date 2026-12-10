@@ -113,12 +113,18 @@ TEMPLATES: dict[str, DesignTemplate] = {
 
 
 SHIRT_COLORS: list[dict[str, str]] = [
-    {"id": "black", "name": "Jet Black", "hex": "#18181b", "shadow": "#09090b", "highlight": "#2f2f35"},
-    {"id": "white", "name": "Crisp White", "hex": "#f8fafc", "shadow": "#cbd5e1", "highlight": "#ffffff"},
-    {"id": "cream", "name": "Vintage Cream", "hex": "#f3ead8", "shadow": "#d6c8ad", "highlight": "#fbf7ee"},
-    {"id": "heather-grey", "name": "Heather Grey", "hex": "#9ca3af", "shadow": "#6b7280", "highlight": "#d1d5db"},
-    {"id": "navy", "name": "Deep Navy", "hex": "#1e293b", "shadow": "#0f172a", "highlight": "#334155"},
-    {"id": "forest-green", "name": "Forest Green", "hex": "#1b4332", "shadow": "#0f291e", "highlight": "#2d6a4f"},
+    {"id": "white", "name": "White", "hex": "#f7f7f5", "shadow": "#d4d4d0", "highlight": "#ffffff"},
+    {"id": "cream", "name": "Natural", "hex": "#eee6d3", "shadow": "#cfc4ab", "highlight": "#faf5ea"},
+    {"id": "heather-grey", "name": "Heather Grey", "hex": "#b4b6b9", "shadow": "#878a8f", "highlight": "#d5d7da"},
+    {"id": "asphalt", "name": "Asphalt", "hex": "#3f4145", "shadow": "#242629", "highlight": "#575a60"},
+    {"id": "black", "name": "Black", "hex": "#161616", "shadow": "#070707", "highlight": "#2d2d2d"},
+    {"id": "navy", "name": "Navy", "hex": "#1c2841", "shadow": "#0f172a", "highlight": "#2f4062"},
+    {"id": "lapis", "name": "Lapis", "hex": "#1e4db7", "shadow": "#12327a", "highlight": "#3467d6"},
+    {"id": "forest-green", "name": "Forest", "hex": "#1c4430", "shadow": "#0f291c", "highlight": "#2c6348"},
+    {"id": "kelly-green", "name": "Kelly Green", "hex": "#177e43", "shadow": "#0d522a", "highlight": "#249c57"},
+    {"id": "cranberry", "name": "Cranberry", "hex": "#9b1c2c", "shadow": "#68101c", "highlight": "#ba2c3e"},
+    {"id": "sunshine", "name": "Sunshine", "hex": "#e8b923", "shadow": "#b88d0e", "highlight": "#f5cf52"},
+    {"id": "truffle", "name": "Truffle", "hex": "#5c4338", "shadow": "#3c2a22", "highlight": "#78594b"},
 ]
 
 

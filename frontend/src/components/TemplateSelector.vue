@@ -14,119 +14,166 @@ const emit = defineEmits(['select', 'use-example'])
 </script>
 
 <template>
-  <section class="panel">
-    <div class="panel-title">
-      <span>1. Choose a Design Template</span>
-      <span class="hint">{{ templates.length }} styles</span>
+  <section class="spec-section">
+    <div class="section-head">
+      <h2>Print Style</h2>
+      <span class="count tabular">{{ templates.length }} archive styles</span>
     </div>
 
-    <div class="template-grid">
-      <button
+    <div class="style-matrix" role="radiogroup" aria-label="Print style">
+      <div
         v-for="tpl in templates"
         :key="tpl.id"
-        type="button"
-        class="tpl-card"
+        role="radio"
+        tabindex="0"
+        :aria-checked="tpl.id === selectedId"
+        class="style-cell"
         :class="{ active: tpl.id === selectedId }"
         @click="emit('select', tpl.id)"
+        @keydown.enter.prevent="emit('select', tpl.id)"
+        @keydown.space.prevent="emit('select', tpl.id)"
       >
-        <div
-          class="swatch"
-          :style="{
-            background: `linear-gradient(135deg, ${tpl.badge_colors[0]}, ${tpl.badge_colors[1]})`,
-          }"
-        />
-        <div class="tpl-body">
-          <div class="tpl-name">{{ tpl.name }}</div>
-          <div class="tpl-tagline">{{ tpl.tagline }}</div>
-          <span
-            class="example-link"
-            role="button"
-            tabindex="0"
-            @click.stop="emit('use-example', tpl)"
-            @keydown.enter.stop="emit('use-example', tpl)"
-          >
-            Load example prompt →
+        <div class="style-top">
+          <span class="style-name">{{ tpl.name }}</span>
+          <span class="tone-bars" aria-hidden="true">
+            <span class="tone-chip" :style="{ backgroundColor: tpl.badge_colors[0] }" />
+            <span class="tone-chip" :style="{ backgroundColor: tpl.badge_colors[1] }" />
           </span>
         </div>
-      </button>
+        <p class="style-desc">{{ tpl.tagline }}</p>
+        <button
+          type="button"
+          class="sample-btn"
+          @click.stop="emit('use-example', tpl)"
+        >
+          Load sample
+        </button>
+      </div>
     </div>
   </section>
 </template>
 
 <style scoped>
-.hint {
-  font-size: 12px;
-  color: var(--muted);
-  font-weight: 400;
+.spec-section {
+  padding: 24px 28px;
+  border-bottom: 1px solid var(--rule);
 }
 
-.template-grid {
+.section-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  margin-bottom: 14px;
+}
+
+.section-head h2 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--ink);
+}
+
+.count {
+  font-size: 11px;
+  color: var(--ink-muted);
+}
+
+.style-matrix {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
+  border-top: 1px solid var(--rule-strong);
+  border-left: 1px solid var(--rule-strong);
 }
 
-@media (max-width: 600px) {
-  .template-grid {
+@media (max-width: 560px) {
+  .style-matrix {
     grid-template-columns: 1fr;
   }
 }
 
-.tpl-card {
+.style-cell {
+  padding: 13px 14px;
+  border-right: 1px solid var(--rule-strong);
+  border-bottom: 1px solid var(--rule-strong);
+  background: var(--paper);
+  color: var(--ink);
+  cursor: pointer;
   display: flex;
-  align-items: flex-start;
-  gap: 12px;
-  padding: 12px;
-  border-radius: 10px;
-  border: 1px solid var(--border);
-  background: var(--surface-2);
-  color: var(--text);
-  text-align: left;
-  transition: border-color 0.15s ease, transform 0.12s ease;
+  flex-direction: column;
+  gap: 5px;
+  transition: background-color var(--transition), color var(--transition);
 }
 
-.tpl-card:hover {
-  border-color: #4f46e5;
+.style-cell:hover {
+  background: var(--surface-tint);
 }
 
-.tpl-card.active {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 1px var(--accent);
-  background: #23283a;
+.style-cell.active {
+  background: var(--ink);
+  color: var(--paper);
 }
 
-.swatch {
-  width: 34px;
-  height: 34px;
-  border-radius: 8px;
-  flex-shrink: 0;
-  margin-top: 2px;
+.style-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
 }
 
-.tpl-body {
-  min-width: 0;
-}
-
-.tpl-name {
+.style-name {
   font-size: 13px;
-  font-weight: 600;
+  font-weight: 700;
+  letter-spacing: -0.01em;
 }
 
-.tpl-tagline {
-  font-size: 12px;
-  color: var(--muted);
-  margin-top: 2px;
-  line-height: 1.35;
+.tone-bars {
+  display: inline-flex;
+  gap: 2px;
+  flex-shrink: 0;
 }
 
-.example-link {
+.tone-chip {
+  width: 9px;
+  height: 9px;
   display: inline-block;
-  margin-top: 6px;
-  font-size: 11px;
-  color: #a5b4fc;
+  border: 1px solid rgba(0, 0, 0, 0.2);
 }
 
-.example-link:hover {
+.style-cell.active .tone-chip {
+  border-color: rgba(255, 255, 255, 0.45);
+}
+
+.style-desc {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.35;
+  color: var(--ink-secondary);
+}
+
+.style-cell.active .style-desc {
+  color: #d4d3ce;
+}
+
+.sample-btn {
+  align-self: flex-start;
+  margin-top: 4px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  font-size: 11px;
+  font-weight: 600;
   text-decoration: underline;
+  text-underline-offset: 3px;
+  color: var(--ink);
+}
+
+.style-cell.active .sample-btn {
+  color: var(--paper);
+}
+
+.sample-btn:hover {
+  opacity: 0.7;
 }
 </style>

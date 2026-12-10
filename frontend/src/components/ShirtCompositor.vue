@@ -13,20 +13,19 @@ const props = defineProps({
 const emit = defineEmits(['select-color', 'update:customHex'])
 
 const canvasRef = ref(null)
-const designScale = ref(72) // percentage of print zone width
-const designOffsetX = ref(0) // horizontal offset in px
-const designOffsetY = ref(0) // vertical offset in px
-const previewZoom = ref(1) // 1.0x full shirt -> 2.75x close-up on artwork
+const designScale = ref(72)
+const designOffsetX = ref(0)
+const designOffsetY = ref(0)
+const previewZoom = ref(1)
 const blendInk = ref(true)
 
-// PSD mockup layers (auto-detected from /mockup/*.png)
 const psdMode = ref(false)
 const hasDisplacement = ref(false)
 const wrinkleWarp = ref(true)
 
 const mockupLayers = {
   background: null,
-  mask: null, // converted offscreen alpha-mask canvas
+  mask: null,
   shadows: null,
   highlights: null,
   displacement: null,
@@ -38,7 +37,7 @@ const activeColor = computed(() => {
   if (props.customHex) {
     return {
       id: 'custom',
-      name: props.customHex,
+      name: props.customHex.toUpperCase(),
       hex: props.customHex,
       shadow: '#09090b',
       highlight: props.customHex,
@@ -47,10 +46,10 @@ const activeColor = computed(() => {
   return (
     props.shirtColors.find((c) => c.id === props.selectedColorId) || {
       id: 'black',
-      name: 'Jet Black',
-      hex: '#18181b',
-      shadow: '#09090b',
-      highlight: '#2f2f35',
+      name: 'Black',
+      hex: '#161616',
+      shadow: '#070707',
+      highlight: '#2d2d2d',
     }
   )
 })
@@ -70,10 +69,6 @@ function loadOptionalImage(url) {
   })
 }
 
-/**
- * Convert a black-and-white luma matte (like shirt-white.png) into an alpha-channel mask canvas.
- * If the image already has real transparency at the corners, keep its alpha as-is.
- */
 function createAlphaMaskCanvas(img, w, h) {
   const c = document.createElement('canvas')
   c.width = w
@@ -88,7 +83,7 @@ function createAlphaMaskCanvas(img, w, h) {
 
   if (isOpaqueLumaMatte) {
     for (let i = 0; i < d.length; i += 4) {
-      const lum = d[i] // grayscale brightness -> alpha
+      const lum = d[i]
       d[i] = 255
       d[i + 1] = 255
       d[i + 2] = 255
@@ -117,7 +112,6 @@ async function detectPsdMockupLayers() {
   psdMode.value = Boolean(rawMask && shadows)
   hasDisplacement.value = Boolean(displacement)
 
-  // Match canvas dimensions to the PSD mockup (capped at 1200px for snappy compositing)
   if (psdMode.value && canvasRef.value) {
     const maxDim = 1200
     const srcW = rawMask.naturalWidth || 1000
@@ -139,14 +133,9 @@ function isLightHex(hex) {
   const r = parseInt(clean.slice(0, 2), 16)
   const g = parseInt(clean.slice(2, 4), 16)
   const b = parseInt(clean.slice(4, 6), 16)
-  const luminance = 0.299 * r + 0.587 * g + 0.114 * b
-  return luminance > 150
+  return 0.299 * r + 0.587 * g + 0.114 * b > 150
 }
 
-/**
- * Apply a Photoshop-style displacement map so the printed artwork subtly bends
- * along real fabric folds from /mockup/displacement.png.
- */
 function createDisplacedArtworkCanvas(designImg, drawX, drawY, targetW, targetH, w, h) {
   const artCanvas = document.createElement('canvas')
   artCanvas.width = w
@@ -178,7 +167,7 @@ function createDisplacedArtworkCanvas(designImg, drawX, drawY, targetW, targetH,
   for (let y = 0; y < regionH; y++) {
     for (let x = 0; x < regionW; x++) {
       const idx = (y * regionW + x) * 4
-      const lum = dispData[idx] / 255 - 0.5 // -0.5 .. +0.5
+      const lum = dispData[idx] / 255 - 0.5
       const sx = Math.min(regionW - 1, Math.max(0, Math.round(x + lum * strength)))
       const sy = Math.min(regionH - 1, Math.max(0, Math.round(y + lum * strength * 0.6)))
       const sIdx = (sy * regionW + sx) * 4
@@ -193,19 +182,29 @@ function createDisplacedArtworkCanvas(designImg, drawX, drawY, targetW, targetH,
   return artCanvas
 }
 
+function drawPrintGuide(ctx, cx, cy, boxSize, lightShirt) {
+  ctx.save()
+  ctx.setLineDash([5, 5])
+  ctx.strokeStyle = lightShirt ? 'rgba(10, 10, 10, 0.22)' : 'rgba(255, 255, 255, 0.26)'
+  ctx.lineWidth = 1.5
+  ctx.strokeRect(cx - boxSize / 2, cy - boxSize / 2, boxSize, boxSize)
+  ctx.fillStyle = lightShirt ? 'rgba(10, 10, 10, 0.45)' : 'rgba(255, 255, 255, 0.5)'
+  ctx.font = '700 13px Archivo, Helvetica Neue, Helvetica, sans-serif'
+  ctx.textAlign = 'center'
+  ctx.fillText('CHEST PRINT AREA', cx, cy - 4)
+  ctx.font = '400 12px Archivo, Helvetica Neue, Helvetica, sans-serif'
+  ctx.fillText('Generate artwork to preview', cx, cy + 15)
+  ctx.restore()
+}
+
 function renderPsdMockup(ctx, w, h, color) {
-  // Layer 1: Studio background
   if (mockupLayers.background) {
     ctx.drawImage(mockupLayers.background, 0, 0, w, h)
   } else {
-    const bg = ctx.createRadialGradient(w * 0.5, h * 0.42, w * 0.08, w * 0.5, h * 0.5, w * 0.72)
-    bg.addColorStop(0, '#2a303f')
-    bg.addColorStop(1, '#12151d')
-    ctx.fillStyle = bg
+    ctx.fillStyle = '#ecebe7'
     ctx.fillRect(0, 0, w, h)
   }
 
-  // Layer 2: Tinted shirt silhouette (using shirt-mask.png alpha)
   const shirtLayer = document.createElement('canvas')
   shirtLayer.width = w
   shirtLayer.height = h
@@ -215,7 +214,6 @@ function renderPsdMockup(ctx, w, h, color) {
   sCtx.fillStyle = color.hex
   sCtx.fillRect(0, 0, w, h)
 
-  // Layer 3: AI RGBA design clipped inside shirt mask
   const printZoneWidth = w * 0.27
   const printCenterX = w * 0.5 + designOffsetX.value
   const printCenterY = h * 0.44 + designOffsetY.value
@@ -246,16 +244,13 @@ function renderPsdMockup(ctx, w, h, color) {
     sCtx.restore()
   }
 
-  // Draw colored shirt + artwork onto main canvas
   ctx.drawImage(shirtLayer, 0, 0)
 
-  // Layer 4: Real photo shadows / folds (Multiply over BOTH shirt and artwork)
   ctx.save()
   ctx.globalCompositeOperation = 'multiply'
   ctx.drawImage(mockupLayers.shadows, 0, 0, w, h)
   ctx.restore()
 
-  // Layer 5: Studio fabric highlights (Screen over BOTH shirt and artwork)
   if (mockupLayers.highlights) {
     ctx.save()
     ctx.globalCompositeOperation = 'screen'
@@ -264,13 +259,10 @@ function renderPsdMockup(ctx, w, h, color) {
     ctx.restore()
   }
 
-  // Guide box before a design is generated
   if (!loadedDesignImg) {
-    drawPrintGuide(ctx, printCenterX, printCenterY, printZoneWidth * 0.82)
+    drawPrintGuide(ctx, printCenterX, printCenterY, printZoneWidth * 0.85, isLightHex(color.hex))
   }
 }
-
-/* ---------- Fallback Built-In Vector Shirt (used when /mockup/*.png is not present) ---------- */
 
 function traceShirtPath(ctx, w, h) {
   ctx.beginPath()
@@ -289,31 +281,14 @@ function traceShirtPath(ctx, w, h) {
   ctx.closePath()
 }
 
-function drawPrintGuide(ctx, cx, cy, boxSize) {
-  ctx.save()
-  ctx.setLineDash([6, 6])
-  ctx.strokeStyle = 'rgba(255, 255, 255, 0.24)'
-  ctx.lineWidth = 1.5
-  ctx.strokeRect(cx - boxSize / 2, cy - boxSize / 2, boxSize, boxSize)
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.45)'
-  ctx.font = '500 14px -apple-system, BlinkMacSystemFont, Inter, sans-serif'
-  ctx.textAlign = 'center'
-  ctx.fillText('Your RGBA design will', cx, cy - 6)
-  ctx.fillText('layer onto the shirt here', cx, cy + 14)
-  ctx.restore()
-}
-
 function renderVectorFallback(ctx, w, h, color) {
-  const bg = ctx.createRadialGradient(w * 0.5, h * 0.42, w * 0.08, w * 0.5, h * 0.5, w * 0.72)
-  bg.addColorStop(0, '#262b38')
-  bg.addColorStop(1, '#12151d')
-  ctx.fillStyle = bg
+  ctx.fillStyle = '#ecebe7'
   ctx.fillRect(0, 0, w, h)
 
   ctx.save()
-  ctx.shadowColor = 'rgba(0, 0, 0, 0.55)'
-  ctx.shadowBlur = 34
-  ctx.shadowOffsetY = 16
+  ctx.shadowColor = 'rgba(0, 0, 0, 0.14)'
+  ctx.shadowBlur = 28
+  ctx.shadowOffsetY = 14
   traceShirtPath(ctx, w, h)
   ctx.fillStyle = color.hex
   ctx.fill()
@@ -331,51 +306,9 @@ function renderVectorFallback(ctx, w, h, color) {
   bodyGrad.addColorStop(1, color.shadow)
   ctx.fillStyle = bodyGrad
   ctx.fillRect(0, 0, w, h)
-
-  const folds = [
-    { x: 0.35, width: 0.06, alpha: 0.11 },
-    { x: 0.53, width: 0.05, alpha: 0.06 },
-    { x: 0.65, width: 0.07, alpha: 0.12 },
-  ]
-  for (const fold of folds) {
-    const fg = ctx.createLinearGradient(w * (fold.x - fold.width), 0, w * (fold.x + fold.width), 0)
-    fg.addColorStop(0, 'rgba(0,0,0,0)')
-    fg.addColorStop(0.5, `rgba(0,0,0,${fold.alpha})`)
-    fg.addColorStop(1, 'rgba(0,0,0,0)')
-    ctx.fillStyle = fg
-    ctx.fillRect(0, h * 0.18, w, h * 0.75)
-  }
-
-  ctx.fillStyle = 'rgba(255,255,255,0.018)'
-  for (let y = Math.floor(h * 0.12); y < h * 0.92; y += 4) {
-    ctx.fillRect(0, y, w, 1)
-  }
-
-  ctx.strokeStyle = 'rgba(0,0,0,0.22)'
-  ctx.lineWidth = 2
-  ctx.beginPath()
-  ctx.moveTo(w * 0.25, h * 0.165)
-  ctx.quadraticCurveTo(w * 0.31, h * 0.27, w * 0.29, h * 0.365)
-  ctx.moveTo(w * 0.75, h * 0.165)
-  ctx.quadraticCurveTo(w * 0.69, h * 0.27, w * 0.71, h * 0.365)
-  ctx.stroke()
-
-  ctx.beginPath()
-  ctx.moveTo(w * 0.39, h * 0.12)
-  ctx.quadraticCurveTo(w * 0.5, h * 0.165, w * 0.61, h * 0.12)
-  ctx.quadraticCurveTo(w * 0.5, h * 0.195, w * 0.39, h * 0.12)
-  ctx.fillStyle = color.shadow
-  ctx.fill()
-
-  ctx.beginPath()
-  ctx.moveTo(w * 0.375, h * 0.125)
-  ctx.quadraticCurveTo(w * 0.5, h * 0.215, w * 0.625, h * 0.125)
-  ctx.strokeStyle = 'rgba(0,0,0,0.25)'
-  ctx.lineWidth = 6
-  ctx.stroke()
   ctx.restore()
 
-  const printZoneWidth = w * 0.36
+  const printZoneWidth = w * 0.34
   const printCenterX = w * 0.5 + designOffsetX.value
   const printCenterY = h * 0.43 + designOffsetY.value
 
@@ -389,28 +322,15 @@ function renderVectorFallback(ctx, w, h, color) {
     ctx.save()
     traceShirtPath(ctx, w, h)
     ctx.clip()
-
     if (blendInk.value) {
       const light = isLightHex(color.hex)
       ctx.globalCompositeOperation = light ? 'multiply' : 'source-over'
       ctx.globalAlpha = light ? 0.94 : 0.92
     }
-
     ctx.drawImage(loadedDesignImg, drawX, drawY, targetW, targetH)
     ctx.restore()
-
-    ctx.save()
-    traceShirtPath(ctx, w, h)
-    ctx.clip()
-    const sheen = ctx.createRadialGradient(w * 0.48, h * 0.36, w * 0.04, w * 0.5, h * 0.46, w * 0.36)
-    sheen.addColorStop(0, 'rgba(255,255,255,0.07)')
-    sheen.addColorStop(0.6, 'rgba(255,255,255,0.0)')
-    sheen.addColorStop(1, 'rgba(0,0,0,0.14)')
-    ctx.fillStyle = sheen
-    ctx.fillRect(w * 0.28, h * 0.2, w * 0.44, h * 0.62)
-    ctx.restore()
   } else {
-    drawPrintGuide(ctx, printCenterX, printCenterY, printZoneWidth * 0.82)
+    drawPrintGuide(ctx, printCenterX, printCenterY, printZoneWidth * 0.82, isLightHex(color.hex))
   }
 }
 
@@ -438,7 +358,7 @@ function downloadDesignOnly() {
   if (!props.designPngBase64) return
   const link = document.createElement('a')
   link.href = `data:image/png;base64,${props.designPngBase64}`
-  link.download = 'tee-buddy-design-rgba.png'
+  link.download = 'tee-buddy-artwork-rgba.png'
   link.click()
 }
 
@@ -447,7 +367,7 @@ function downloadCompositePreview() {
   if (!canvas || !props.designPngBase64) return
   const link = document.createElement('a')
   link.href = canvas.toDataURL('image/png')
-  link.download = `tee-buddy-preview-${activeColor.value.id}.png`
+  link.download = `tee-buddy-2001-${activeColor.value.id}.png`
   link.click()
 }
 
@@ -477,341 +397,406 @@ onMounted(detectPsdMockupLayers)
 </script>
 
 <template>
-  <section class="panel preview-panel">
-    <div class="panel-title">
-      <span>3. Live In-Browser Shirt Preview</span>
-      <div class="chips">
-        <span class="mode-chip" :class="{ psd: psdMode }">
-          {{ psdMode ? 'PSD Photo Mockup' : 'Built-In Mockup' }}
-        </span>
-        <span v-if="meta?.model_used" class="model-chip">
-          {{ meta.model_used }} · {{ meta.native_rgba_used ? 'Native RGBA' : 'RGBA Converted' }}
-        </span>
+  <section class="compositor">
+    <div class="stage-bar">
+      <div class="garment-tag tabular">
+        <strong>{{ activeColor.name }}</strong>
+        <span class="hex-readout">{{ activeColor.hex.toUpperCase() }}</span>
       </div>
-    </div>
 
-    <div class="canvas-stage">
-      <canvas
-        ref="canvasRef"
-        width="720"
-        height="760"
-        class="shirt-canvas"
-        :style="canvasZoomStyle"
-      />
-      <div class="zoom-bar">
+      <div class="zoom-segmented" role="group" aria-label="Preview zoom">
         <button
           v-for="preset in [
-            { label: '1× Fit', val: 1 },
-            { label: '1.75× Chest', val: 1.75 },
-            { label: '2.5× Detail', val: 2.5 },
+            { label: '1×', val: 1 },
+            { label: '1.75×', val: 1.75 },
+            { label: '2.5×', val: 2.5 },
           ]"
           :key="preset.val"
           type="button"
-          class="zoom-btn"
+          class="zoom-seg-btn tabular"
           :class="{ active: Math.abs(previewZoom - preset.val) < 0.05 }"
           @click="previewZoom = preset.val"
         >
           {{ preset.label }}
         </button>
       </div>
-      <div v-if="generating" class="loading-overlay">
-        <div class="spinner" />
-        <p>Generating transparent RGBA artwork...</p>
+    </div>
+
+    <div class="canvas-stage">
+      <div v-if="generating" class="print-progress-bar" aria-hidden="true" />
+      <canvas
+        ref="canvasRef"
+        width="760"
+        height="760"
+        class="shirt-canvas"
+        :style="canvasZoomStyle"
+      />
+      <div v-if="generating" class="generating-badge" role="status">
+        Generating transparent RGBA print...
       </div>
     </div>
 
-    <div class="controls-bar">
-      <div class="control-group">
-        <span class="control-label">Shirt Color (Instant · $0 AI cost · Sent as Negative Space)</span>
-        <div class="color-row">
+    <div class="garment-dock">
+      <div class="swatch-section">
+        <div class="dock-head">
+          <span>Garment Color</span>
+          <span class="dock-sub">Instant preview · Negative space ground</span>
+        </div>
+
+        <div class="color-wall">
           <button
             v-for="color in shirtColors"
             :key="color.id"
             type="button"
-            class="color-dot"
+            class="wall-swatch"
             :class="{ active: !customHex && color.id === selectedColorId }"
             :style="{ backgroundColor: color.hex }"
             :title="color.name"
+            :aria-label="color.name"
             @click="selectPresetColor(color.id)"
           />
-          <label class="custom-color" title="Pick any custom shirt color">
-            <input type="color" :value="activeColor.hex" @input="emit('update:customHex', $event.target.value)" />
+          <label class="wall-custom" :class="{ active: Boolean(customHex) }" title="Custom garment color">
+            <input
+              type="color"
+              :value="activeColor.hex"
+              @input="emit('update:customHex', $event.target.value)"
+            />
             <span>Custom</span>
           </label>
         </div>
       </div>
 
-      <div class="sliders-row">
-        <label class="slider-item">
-          <span>Zoom ({{ previewZoom.toFixed(2) }}×)</span>
-          <input v-model.number="previewZoom" type="range" min="1" max="2.75" step="0.05" />
-        </label>
+      <div class="placement-section">
+        <div class="sliders-grid tabular">
+          <label class="slider-control">
+            <span class="slider-label">
+              <span>Zoom</span>
+              <span>{{ previewZoom.toFixed(2) }}×</span>
+            </span>
+            <input v-model.number="previewZoom" type="range" min="1" max="2.75" step="0.05" />
+          </label>
 
-        <label class="slider-item">
-          <span>Artwork Size ({{ designScale }}%)</span>
-          <input v-model.number="designScale" type="range" min="40" max="115" />
-        </label>
+          <label class="slider-control">
+            <span class="slider-label">
+              <span>Artwork Scale</span>
+              <span>{{ designScale }}%</span>
+            </span>
+            <input v-model.number="designScale" type="range" min="40" max="115" />
+          </label>
 
-        <label class="slider-item">
-          <span>Vertical ({{ designOffsetY }}px)</span>
-          <input v-model.number="designOffsetY" type="range" min="-90" max="90" />
-        </label>
+          <label class="slider-control">
+            <span class="slider-label">
+              <span>Vertical</span>
+              <span>{{ designOffsetY }}px</span>
+            </span>
+            <input v-model.number="designOffsetY" type="range" min="-90" max="90" />
+          </label>
 
-        <label class="slider-item">
-          <span>Horizontal ({{ designOffsetX }}px)</span>
-          <input v-model.number="designOffsetX" type="range" min="-60" max="60" />
-        </label>
-      </div>
+          <label class="slider-control">
+            <span class="slider-label">
+              <span>Horizontal</span>
+              <span>{{ designOffsetX }}px</span>
+            </span>
+            <input v-model.number="designOffsetX" type="range" min="-60" max="60" />
+          </label>
+        </div>
 
-      <div class="toggles-row">
-        <label class="toggle-item">
-          <input v-model="blendInk" type="checkbox" />
-          <span>Fabric Ink Blend</span>
-        </label>
+        <div class="dock-footer">
+          <div class="toggles">
+            <label class="check-toggle">
+              <input v-model="blendInk" type="checkbox" />
+              <span>Ink Blend</span>
+            </label>
+            <label v-if="hasDisplacement" class="check-toggle">
+              <input v-model="wrinkleWarp" type="checkbox" />
+              <span>Wrinkle Warp</span>
+            </label>
+          </div>
 
-        <label v-if="hasDisplacement" class="toggle-item">
-          <input v-model="wrinkleWarp" type="checkbox" />
-          <span>Fabric Wrinkle Warp</span>
-        </label>
-      </div>
-
-      <div class="download-row">
-        <button
-          type="button"
-          class="btn btn-secondary"
-          :disabled="!designPngBase64"
-          @click="downloadDesignOnly"
-        >
-          Download Design Only (RGBA PNG)
-        </button>
-        <button
-          type="button"
-          class="btn btn-primary"
-          :disabled="!designPngBase64"
-          @click="downloadCompositePreview"
-        >
-          Download Shirt Preview (PNG)
-        </button>
+          <div class="export-actions">
+            <button
+              type="button"
+              class="btn btn-secondary btn-sm"
+              :disabled="!designPngBase64"
+              @click="downloadDesignOnly"
+            >
+              Artwork PNG
+            </button>
+            <button
+              type="button"
+              class="btn btn-primary btn-sm"
+              :disabled="!designPngBase64"
+              @click="downloadCompositePreview"
+            >
+              Download Preview
+            </button>
+          </div>
+        </div>
       </div>
     </div>
   </section>
 </template>
 
 <style scoped>
-.preview-panel {
-  position: sticky;
-  top: 20px;
-}
-
-.chips {
+.compositor {
   display: flex;
-  gap: 6px;
-  flex-wrap: wrap;
+  flex-direction: column;
 }
 
-.mode-chip {
+.stage-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 24px;
+  border-bottom: 1px solid var(--rule);
+  background: var(--paper);
+}
+
+.garment-tag {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+
+.hex-readout {
   font-size: 11px;
-  font-weight: 500;
-  color: var(--muted);
-  background: var(--surface-2);
-  border: 1px solid var(--border);
-  padding: 3px 8px;
-  border-radius: 999px;
+  color: var(--ink-muted);
 }
 
-.mode-chip.psd {
-  color: #93c5fd;
-  border-color: rgba(59, 130, 246, 0.4);
-  background: rgba(59, 130, 246, 0.12);
+.zoom-segmented {
+  display: inline-flex;
+  border: 1px solid var(--rule-strong);
 }
 
-.model-chip {
+.zoom-seg-btn {
+  padding: 5px 11px;
+  border: none;
+  border-right: 1px solid var(--rule-strong);
+  background: var(--paper);
+  color: var(--ink);
   font-size: 11px;
-  font-weight: 500;
-  color: #86efac;
-  background: rgba(34, 197, 94, 0.12);
-  padding: 3px 8px;
-  border-radius: 999px;
+  font-weight: 700;
+  transition: background-color var(--transition), color var(--transition);
+}
+
+.zoom-seg-btn:last-child {
+  border-right: none;
+}
+
+.zoom-seg-btn.active {
+  background: var(--ink);
+  color: var(--paper);
 }
 
 .canvas-stage {
   position: relative;
   width: 100%;
-  border-radius: 10px;
+  background: var(--cyclorama);
   overflow: hidden;
-  border: 1px solid var(--border);
-  background: #12151d;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  aspect-ratio: 1 / 1;
+  max-height: 620px;
 }
 
 .shirt-canvas {
   display: block;
   width: 100%;
-  height: auto;
-  transition: transform 0.16s ease-out;
+  height: 100%;
+  object-fit: contain;
+  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-.zoom-bar {
+.print-progress-bar {
   position: absolute;
-  bottom: 10px;
-  right: 10px;
-  display: flex;
-  gap: 4px;
-  padding: 4px;
-  border-radius: 999px;
-  background: rgba(15, 17, 23, 0.78);
-  backdrop-filter: blur(6px);
-  border: 1px solid rgba(255, 255, 255, 0.14);
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 3px;
+  background: linear-gradient(90deg, transparent 0%, var(--ink) 50%, transparent 100%);
+  background-size: 200% 100%;
+  animation: sweep 1.1s linear infinite;
+  z-index: 5;
 }
 
-.zoom-btn {
-  padding: 4px 9px;
-  border-radius: 999px;
-  border: none;
-  background: transparent;
-  color: var(--muted);
-  font-size: 11px;
-  font-weight: 600;
-}
-
-.zoom-btn.active {
-  background: var(--accent);
-  color: #fff;
-}
-
-.loading-overlay {
-  position: absolute;
-  inset: 0;
-  background: rgba(15, 17, 23, 0.78);
-  backdrop-filter: blur(4px);
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 12px;
-  font-size: 14px;
-  color: var(--text);
-}
-
-.spinner {
-  width: 34px;
-  height: 34px;
-  border-radius: 50%;
-  border: 3px solid rgba(255, 255, 255, 0.16);
-  border-top-color: var(--accent);
-  animation: spin 0.8s linear infinite;
-}
-
-@keyframes spin {
+@keyframes sweep {
+  from {
+    background-position: 200% 0;
+  }
   to {
-    transform: rotate(360deg);
+    background-position: -200% 0;
   }
 }
 
-.controls-bar {
-  margin-top: 16px;
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
+.generating-badge {
+  position: absolute;
+  bottom: 16px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 8px 14px;
+  background: var(--ink);
+  color: var(--paper);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  z-index: 5;
 }
 
-.control-label {
-  display: block;
+.garment-dock {
+  background: var(--paper);
+  border-top: 1px solid var(--rule-strong);
+}
+
+.swatch-section {
+  padding: 18px 24px;
+  border-bottom: 1px solid var(--rule);
+}
+
+.dock-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  margin-bottom: 10px;
   font-size: 12px;
-  color: var(--muted);
-  margin-bottom: 8px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
 }
 
-.color-row {
+.dock-sub {
+  font-size: 11px;
+  font-weight: 400;
+  text-transform: none;
+  letter-spacing: 0;
+  color: var(--ink-muted);
+}
+
+.color-wall {
   display: flex;
-  gap: 10px;
   flex-wrap: wrap;
+  gap: 6px;
   align-items: center;
 }
 
-.color-dot {
-  width: 30px;
-  height: 30px;
-  border-radius: 50%;
-  border: 2px solid rgba(255, 255, 255, 0.25);
-  transition: transform 0.12s ease, box-shadow 0.12s ease;
+.wall-swatch {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid rgba(10, 10, 10, 0.22);
+  border-radius: 0;
+  transition: transform var(--transition);
 }
 
-.color-dot:hover {
-  transform: scale(1.08);
+.wall-swatch:hover {
+  transform: translateY(-1px);
 }
 
-.color-dot.active {
-  border-color: #fff;
-  box-shadow: 0 0 0 2px var(--accent);
+.wall-swatch.active {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
 }
 
-.custom-color {
+.wall-custom {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 4px 10px;
-  border-radius: 999px;
-  border: 1px solid var(--border);
-  background: var(--surface-2);
-  font-size: 12px;
-  color: var(--muted);
+  height: 28px;
+  padding: 0 9px;
+  border: 1px solid var(--rule-strong);
+  background: var(--paper);
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
   cursor: pointer;
 }
 
-.custom-color input[type='color'] {
-  width: 18px;
-  height: 18px;
+.wall-custom.active {
+  background: var(--ink);
+  color: var(--paper);
+}
+
+.wall-custom input[type='color'] {
+  width: 14px;
+  height: 14px;
   padding: 0;
   border: none;
   background: transparent;
   cursor: pointer;
 }
 
-.sliders-row {
-  display: grid;
-  grid-template-columns: repeat(2, 1fr);
-  gap: 12px;
+.placement-section {
+  padding: 18px 24px 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
 }
 
-@media (max-width: 600px) {
-  .sliders-row {
-    grid-template-columns: 1fr;
+.sliders-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 14px;
+}
+
+@media (max-width: 680px) {
+  .sliders-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 
-.slider-item {
+.slider-control {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  font-size: 12px;
-  color: var(--muted);
+  gap: 2px;
 }
 
-.toggles-row {
+.slider-label {
   display: flex;
-  gap: 18px;
+  justify-content: space-between;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink-secondary);
+}
+
+.dock-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
   flex-wrap: wrap;
+  padding-top: 4px;
 }
 
-.toggle-item {
+.toggles {
   display: flex;
+  align-items: center;
+  gap: 16px;
+}
+
+.check-toggle {
+  display: inline-flex;
   align-items: center;
   gap: 6px;
   font-size: 12px;
-  color: var(--text);
-  white-space: nowrap;
+  font-weight: 600;
+  color: var(--ink);
+  cursor: pointer;
 }
 
-.download-row {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 10px;
+.check-toggle input[type='checkbox'] {
+  accent-color: var(--ink);
+  width: 14px;
+  height: 14px;
 }
 
-@media (max-width: 560px) {
-  .download-row {
-    grid-template-columns: 1fr;
-  }
+.export-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
 }
 </style>
-
