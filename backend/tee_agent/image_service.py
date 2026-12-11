@@ -6,6 +6,7 @@ import base64
 import itertools
 import logging
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO
 from typing import Any
 
@@ -808,11 +809,84 @@ def upscale_rgba_image(
                     up_img.putalpha(upscaled_alpha)
 
                 out = BytesIO()
-                up_img.save(out, format="PNG", dpi=(300, 300))
+                up_img.save(out, format="PNG")
                 return out.getvalue(), up_img.width, up_img.height, "nb3_upscale"
 
     logger.warning("Using high-quality Lanczos upscale fallback for %s export.", chosen_size)
     resized = src_img.resize((target_px, target_px), Image.Resampling.LANCZOS)
     out = BytesIO()
-    resized.save(out, format="PNG", dpi=(300, 300))
+    resized.save(out, format="PNG")
     return out.getvalue(), resized.width, resized.height, "lanczos_fallback"
+
+
+def upscale_ink_layers(
+    layers: list[dict],
+    target_size: str = "4K",
+) -> dict:
+    """Concurrently upscale 1–3 visible ink layers via NB3 task='upscale' for clean PNG export."""
+    if not layers:
+        raise ValueError("At least one visible ink layer is required to upscale.")
+
+    chosen_size = (target_size or "4K").upper()
+    if chosen_size not in _UPSCALE_PIXEL_MAP:
+        chosen_size = "4K"
+
+    with ThreadPoolExecutor(max_workers=min(3, len(layers))) as executor:
+        upscaled_results = list(
+            executor.map(
+                lambda layer: upscale_rgba_image(layer["png_base64"], target_size=chosen_size),
+                layers,
+            )
+        )
+
+    _, out_w, out_h, _ = upscaled_results[0]
+    methods_used: set[str] = set()
+    plates_out: list[dict] = []
+
+    for pos, (layer, (raw_bytes, w, h, method)) in enumerate(
+        zip(layers, upscaled_results), start=1
+    ):
+        methods_used.add(method)
+        png_bytes = raw_bytes
+        if (w, h) != (out_w, out_h):
+            aligned = (
+                Image.open(BytesIO(raw_bytes))
+                .convert("RGBA")
+                .resize((out_w, out_h), Image.Resampling.LANCZOS)
+            )
+            buf = BytesIO()
+            aligned.save(buf, format="PNG")
+            png_bytes = buf.getvalue()
+
+        hex_norm = _normalize_hex(layer["hex"])
+        hex_slug = hex_norm.lstrip("#")
+        plates_out.append(
+            {
+                "index": layer.get("index", pos - 1),
+                "label": layer.get("label") or f"Ink {pos}",
+                "hex": hex_norm,
+                "filename": f"tee-buddy-ink-{pos}-{hex_slug}.png",
+                "png_base64": base64.b64encode(png_bytes).decode("ascii"),
+                "width": out_w,
+                "height": out_h,
+            }
+        )
+
+    if methods_used == {"nb3_upscale"}:
+        aggregate_method = "nb3_upscale"
+        note = None
+    elif "nb3_upscale" in methods_used:
+        aggregate_method = "mixed"
+        note = "Some layers used Lanczos upscaling after NB3 returned a fallback."
+    else:
+        aggregate_method = "lanczos_fallback"
+        note = f"Upscaled to {chosen_size} via high-quality Lanczos resampling."
+
+    return {
+        "target_size": chosen_size,
+        "width": out_w,
+        "height": out_h,
+        "upscale_method": aggregate_method,
+        "note": note,
+        "layers": plates_out,
+    }

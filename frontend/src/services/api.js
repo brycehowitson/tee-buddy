@@ -52,8 +52,8 @@ export async function recolorLayer(payload) {
   return handleJson(res)
 }
 
-export async function prepareExport(payload) {
-  const res = await fetch('/api/prepare-export', {
+export async function upscaleLayers(payload) {
+  const res = await fetch('/api/upscale-layers', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),

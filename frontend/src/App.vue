@@ -11,9 +11,9 @@ import {
   fetchHealth,
   fetchTemplates,
   generateDesign,
-  prepareExport,
   recolorLayer,
   separateLayers,
+  upscaleLayers,
   validateDesignPrompt,
 } from './services/api'
 
@@ -42,11 +42,10 @@ const blendInk = ref(true)
 const wrinkleWarp = ref(true)
 const hasDisplacement = ref(false)
 
-// Step 4 export & upscale settings
+// Step 4 NB3 upscale export state
 const exportResolution = ref('4K')
-const includeRegMarks = ref(true)
 const exporting = ref(false)
-const exportPackage = ref(null)
+const upscaledExport = ref(null)
 
 const exportCanvasRef = ref(null)
 
@@ -81,7 +80,7 @@ const canvasStatusMessage = computed(() => {
     return `Recoloring Ink ${recoloringIndex.value + 1} via Nano Banana 3...`
   }
   if (exporting.value) {
-    return `Upscaling ink plates to ${exportResolution.value} via Nano Banana 3...`
+    return `Upscaling ink layers to ${exportResolution.value} via Nano Banana 3...`
   }
   return ''
 })
@@ -111,7 +110,7 @@ const activeTemplateName = computed(() => {
   return templates.value.find((t) => t.id === selectedTemplateId.value)?.name || ''
 })
 
-// Clear stale export package if garment color, placement, finish, or export options change
+// Clear stale upscaled outputs when artwork, garment, placement, finish, or target resolution changes
 watch(
   [
     selectedColorId,
@@ -122,10 +121,9 @@ watch(
     blendInk,
     wrinkleWarp,
     exportResolution,
-    includeRegMarks,
   ],
   () => {
-    exportPackage.value = null
+    upscaledExport.value = null
   }
 )
 
@@ -179,27 +177,12 @@ function handleResetPlacement() {
   designOffsetY.value = 0
 }
 
-function basename(path) {
-  return (path || '').split('/').pop() || 'file.png'
-}
-
 function downloadBase64File(base64, mimeType, filename) {
   if (!base64) return
   const link = document.createElement('a')
   link.href = `data:${mimeType};base64,${base64}`
   link.download = filename
   link.click()
-}
-
-function downloadTextFile(text, filename) {
-  if (!text) return
-  const blob = new Blob([text], { type: 'text/plain;charset=utf-8' })
-  const url = URL.createObjectURL(blob)
-  const link = document.createElement('a')
-  link.href = url
-  link.download = filename
-  link.click()
-  setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 
 function handleUseExample(tpl) {
@@ -265,7 +248,7 @@ async function handleGenerate() {
       inkLayers.value = []
       layerMethod.value = ''
       layerNote.value = ''
-      exportPackage.value = null
+      upscaledExport.value = null
       designMeta.value = {
         model_used: res.model_used,
         native_rgba_used: res.native_rgba_used,
@@ -314,7 +297,7 @@ async function handleEnterRefine(destinationStep = 3) {
     }))
     layerMethod.value = res.method || ''
     layerNote.value = res.note || ''
-    exportPackage.value = null
+    upscaledExport.value = null
     currentStep.value = destinationStep
     if (destinationStep === 4) previewZoom.value = 1
     window.scrollTo({ top: 0, behavior: 'smooth' })
@@ -326,7 +309,7 @@ async function handleEnterRefine(destinationStep = 3) {
 }
 
 function handleToggleLayer(index) {
-  exportPackage.value = null
+  upscaledExport.value = null
   inkLayers.value = inkLayers.value.map((layer) =>
     layer.index === index ? { ...layer, visible: !(layer.visible !== false) } : layer
   )
@@ -365,7 +348,7 @@ async function handleRecolorLayer(index) {
       previous_interaction_id: prevId,
     })
 
-    exportPackage.value = null
+    upscaledExport.value = null
     inkLayers.value = inkLayers.value.map((layer) =>
       layer.index === index
         ? {
@@ -394,17 +377,16 @@ function handleEnterExport() {
   window.scrollTo({ top: 0, behavior: 'smooth' })
 }
 
-async function handlePrepareExport() {
+async function handleUpscaleExport() {
   if (!visibleInkLayers.value.length) {
-    errorMessage.value = 'Show at least one ink layer before exporting.'
+    errorMessage.value = 'Show at least one ink layer before upscaling.'
     return
   }
 
   exporting.value = true
   errorMessage.value = ''
   try {
-    const mockupB64 = exportCanvasRef.value?.getCompositePreviewBase64() || ''
-    const res = await prepareExport({
+    upscaledExport.value = await upscaleLayers({
       layers: visibleInkLayers.value.map((layer) => ({
         index: layer.index,
         label: layer.label,
@@ -412,20 +394,7 @@ async function handlePrepareExport() {
         png_base64: layer.png_base64,
       })),
       target_size: exportResolution.value,
-      include_registration_marks: includeRegMarks.value,
-      template_name: activeTemplateName.value,
-      shirt_color_name: activeShirtColor.value.name,
-      shirt_color_hex: activeShirtColor.value.hex,
-      design_scale: designScale.value,
-      design_offset_x: designOffsetX.value,
-      design_offset_y: designOffsetY.value,
-      mockup_preview_png_base64: mockupB64,
     })
-
-    exportPackage.value = {
-      ...res,
-      mockup_preview_png_base64: mockupB64,
-    }
   } catch (err) {
     errorMessage.value = err.message
   } finally {
@@ -478,7 +447,7 @@ async function handlePrepareExport() {
           class="step-btn"
           :class="{ active: currentStep === 4 }"
           :disabled="!designPngBase64 || busy"
-          :title="designPngBase64 ? 'Upscale via NB3 & export print-shop package' : 'Generate artwork first'"
+          :title="designPngBase64 ? 'Upscale via NB3 & export' : 'Generate artwork first'"
           @click="goToStep(4)"
         >
           4. Export
@@ -486,8 +455,8 @@ async function handlePrepareExport() {
       </nav>
 
       <div class="masthead-right tabular">
-        <span v-if="exportPackage" class="spec-item">
-          {{ exportPackage.width }}×{{ exportPackage.height }} · {{ exportPackage.dpi }} DPI
+        <span v-if="upscaledExport" class="spec-item">
+          {{ upscaledExport.width }}×{{ upscaledExport.height }} RGBA
         </span>
         <span v-else-if="designMeta?.width" class="spec-item">
           {{ designMeta.width }}×{{ designMeta.height }} Draft
@@ -718,7 +687,7 @@ async function handlePrepareExport() {
       </div>
     </main>
 
-    <!-- STEP 4: EXPORT (NB3 Upscale + Separation Plates Proof Grid + Silk-Screen ZIP) -->
+    <!-- STEP 4: EXPORT (Composite Preview + NB3 Upscaled Ink Separations) -->
     <main v-else class="workspace workspace-step4">
       <div class="stage-column">
         <div class="stage-bar">
@@ -728,9 +697,9 @@ async function handlePrepareExport() {
           </div>
           <span class="stage-note tabular">
             {{
-              exportPackage
-                ? `${exportPackage.width}×${exportPackage.height} · ${exportPackage.dpi} DPI`
-                : '1K Draft · Ready to Upscale'
+              upscaledExport
+                ? `${upscaledExport.width}×${upscaledExport.height}`
+                : '1K Draft'
             }}
           </span>
         </div>
@@ -751,69 +720,40 @@ async function handlePrepareExport() {
           @layers-ready="handleLayersReady"
         />
 
-        <section v-if="exportPackage" class="plates-proof-section">
+        <section v-if="upscaledExport" class="plates-proof-section">
           <div class="proof-head tabular">
-            <h2>Separation Plates &amp; Film Positives</h2>
-            <span>{{ exportPackage.width }}×{{ exportPackage.height }} px · {{ exportPackage.dpi }} DPI</span>
+            <h2>Upscaled Ink Separations</h2>
+            <span>{{ upscaledExport.width }}×{{ upscaledExport.height }} px</span>
           </div>
 
           <div class="plates-grid">
             <div
-              v-for="(sep, idx) in exportPackage.separations"
-              :key="`plate-proof-${sep.index}`"
-              class="plate-pair-card"
+              v-for="layer in upscaledExport.layers"
+              :key="`sep-proof-${layer.index}`"
+              class="plate-card"
             >
-              <div class="plate-pair-header tabular">
+              <div class="plate-header tabular">
                 <span class="plate-title">
-                  <span class="swatch-sq" :style="{ backgroundColor: sep.hex }" />
-                  <strong>{{ sep.label }}</strong>
-                  <span class="hex-readout">{{ sep.hex }}</span>
+                  <span class="swatch-sq" :style="{ backgroundColor: layer.hex }" />
+                  <strong>{{ layer.label }}</strong>
                 </span>
-                <span class="cmyk-tag">CMYK {{ sep.cmyk.join('/') }}</span>
+                <span class="hex-readout">{{ layer.hex }}</span>
               </div>
 
-              <div class="plate-pair-thumbs">
-                <div class="plate-thumb-col">
-                  <div class="plate-thumb-box checker">
-                    <img
-                      :src="`data:image/png;base64,${sep.png_base64}`"
-                      :alt="`${sep.label} ink separation`"
-                    />
-                  </div>
-                  <button
-                    type="button"
-                    class="plate-dl-btn tabular"
-                    @click="downloadBase64File(sep.png_base64, 'image/png', basename(sep.filename))"
-                  >
-                    Ink Separation (.png)
-                  </button>
-                </div>
-
-                <div
-                  v-if="exportPackage.film_positives[idx]"
-                  class="plate-thumb-col"
-                >
-                  <div class="plate-thumb-box checker">
-                    <img
-                      :src="`data:image/png;base64,${exportPackage.film_positives[idx].png_base64}`"
-                      :alt="`${sep.label} solid black film positive`"
-                    />
-                  </div>
-                  <button
-                    type="button"
-                    class="plate-dl-btn tabular"
-                    @click="
-                      downloadBase64File(
-                        exportPackage.film_positives[idx].png_base64,
-                        'image/png',
-                        basename(exportPackage.film_positives[idx].filename)
-                      )
-                    "
-                  >
-                    Film Positive (.png)
-                  </button>
-                </div>
+              <div class="plate-thumb-box checker">
+                <img
+                  :src="`data:image/png;base64,${layer.png_base64}`"
+                  :alt="`${layer.label} upscaled ink layer`"
+                />
               </div>
+
+              <button
+                type="button"
+                class="plate-dl-btn tabular"
+                @click="downloadBase64File(layer.png_base64, 'image/png', layer.filename)"
+              >
+                Download PNG
+              </button>
             </div>
           </div>
         </section>
@@ -822,29 +762,16 @@ async function handlePrepareExport() {
       <div class="inspector-column">
         <ExportPanel
           v-model:export-resolution="exportResolution"
-          v-model:include-reg-marks="includeRegMarks"
           :active-color="activeShirtColor"
           :template-name="activeTemplateName"
           :visible-layers="visibleInkLayers"
-          :design-scale="designScale"
-          :export-package="exportPackage"
+          :upscaled-export="upscaledExport"
           :exporting="exporting"
           :busy="busy"
           :error-message="errorMessage"
-          @build-export="handlePrepareExport"
-          @download-zip="
-            exportPackage &&
-              downloadBase64File(
-                exportPackage.zip_base64,
-                'application/zip',
-                exportPackage.zip_filename
-              )
-          "
-          @download-file="downloadBase64File($event.base64, $event.mimeType, $event.filename)"
-          @download-spec="
-            exportPackage &&
-              downloadTextFile(exportPackage.spec_sheet_text, exportPackage.spec_filename)
-          "
+          @upscale="handleUpscaleExport"
+          @download-preview="exportCanvasRef?.downloadCompositePreview()"
+          @download-layer="downloadBase64File($event.png_base64, 'image/png', $event.filename)"
           @back-refine="goToStep(3)"
           @edit-brief="goToStep(1)"
         />
@@ -973,7 +900,7 @@ async function handlePrepareExport() {
 }
 
 .workspace-step4 {
-  grid-template-columns: minmax(0, 1fr) 400px;
+  grid-template-columns: minmax(0, 1fr) 380px;
 }
 
 .stage-column {
@@ -1075,7 +1002,7 @@ async function handlePrepareExport() {
   letter-spacing: 0.03em;
 }
 
-/* Step 4 Separation Plates Proof Grid */
+/* Step 4 Upscaled Ink Separations Strip */
 .plates-proof-section {
   border-top: 1px solid var(--rule-strong);
   padding: 20px 24px 28px;
@@ -1104,31 +1031,31 @@ async function handlePrepareExport() {
 
 .plates-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
-  gap: 14px;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 12px;
 }
 
-.plate-pair-card {
+.plate-card {
   border: 1px solid var(--rule);
   background: var(--surface-tint);
-  padding: 12px;
+  padding: 10px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
 }
 
-.plate-pair-header {
+.plate-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 6px;
   font-size: 12px;
 }
 
 .plate-title {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
 }
 
 .swatch-sq {
@@ -1138,30 +1065,13 @@ async function handlePrepareExport() {
   flex-shrink: 0;
 }
 
-.cmyk-tag {
-  font-size: 10px;
-  color: var(--ink-muted);
-}
-
-.plate-pair-thumbs {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 8px;
-}
-
-.plate-thumb-col {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-}
-
 .plate-thumb-box {
   aspect-ratio: 1 / 1;
   border: 1px solid var(--rule);
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 6px;
+  padding: 8px;
 }
 
 .plate-thumb-box.checker {
@@ -1182,7 +1092,7 @@ async function handlePrepareExport() {
 }
 
 .plate-dl-btn {
-  padding: 6px 8px;
+  padding: 7px 8px;
   border: 1px solid var(--rule-strong);
   background: var(--paper);
   color: var(--ink);

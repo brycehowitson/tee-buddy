@@ -5,10 +5,8 @@ const props = defineProps({
   activeColor: { type: Object, required: true },
   templateName: { type: String, default: '' },
   visibleLayers: { type: Array, default: () => [] },
-  designScale: { type: Number, default: 72 },
   exportResolution: { type: String, default: '4K' },
-  includeRegMarks: { type: Boolean, default: true },
-  exportPackage: { type: Object, default: null },
+  upscaledExport: { type: Object, default: null },
   exporting: { type: Boolean, default: false },
   busy: { type: Boolean, default: false },
   errorMessage: { type: String, default: '' },
@@ -16,54 +14,29 @@ const props = defineProps({
 
 const emit = defineEmits([
   'update:exportResolution',
-  'update:includeRegMarks',
-  'build-export',
-  'download-zip',
-  'download-file',
-  'download-spec',
+  'upscale',
+  'download-preview',
+  'download-layer',
   'back-refine',
   'edit-brief',
 ])
 
-function checkDarkHex(hex) {
-  const clean = (hex || '').replace('#', '')
-  if (clean.length !== 6) return false
-  const r = parseInt(clean.slice(0, 2), 16)
-  const g = parseInt(clean.slice(2, 4), 16)
-  const b = parseInt(clean.slice(4, 6), 16)
-  return 0.299 * r + 0.587 * g + 0.114 * b < 130
-}
-
-const recommendUnderbase = computed(() => {
-  if (props.exportPackage) return props.exportPackage.recommend_underbase
-  return checkDarkHex(props.activeColor?.hex)
-})
-
-const estimatedWidthInches = computed(() => {
-  if (props.exportPackage) return props.exportPackage.estimated_print_width_inches.toFixed(1)
-  return (11.0 * (props.designScale / 72.0)).toFixed(1)
-})
-
 const methodLabel = computed(() => {
-  const m = props.exportPackage?.upscale_method
+  const m = props.upscaledExport?.upscale_method
   if (m === 'nb3_upscale') return 'NB3 Upscale'
   if (m === 'mixed') return 'NB3 + Lanczos'
-  if (m === 'lanczos_fallback') return '300 DPI Lanczos'
+  if (m === 'lanczos_fallback') return 'Lanczos Upscale'
   return ''
 })
-
-function basename(path) {
-  return (path || '').split('/').pop() || 'file.png'
-}
 </script>
 
 <template>
   <aside class="export-panel">
     <div class="panel-block">
       <div class="block-head">
-        <h2>NB3 Production Upscale</h2>
-        <span v-if="exportPackage" class="spec-meta tabular">
-          {{ exportPackage.width }}×{{ exportPackage.height }} · {{ exportPackage.dpi }} DPI
+        <h2>Upscale Ink Layers</h2>
+        <span v-if="upscaledExport" class="spec-meta tabular">
+          {{ upscaledExport.width }}×{{ upscaledExport.height }} · {{ methodLabel }}
         </span>
         <span v-else class="spec-meta">Nano Banana 3</span>
       </div>
@@ -72,7 +45,7 @@ function basename(path) {
         <div class="field">
           <span class="label-row">
             <span>Target Resolution</span>
-            <span v-if="methodLabel" class="sub">{{ methodLabel }}</span>
+            <span class="sub">{{ templateName || 'Custom Print' }}</span>
           </span>
           <div class="segmented-bar">
             <button
@@ -92,47 +65,23 @@ function basename(path) {
           </div>
         </div>
 
-        <label class="check-toggle">
-          <input
-            type="checkbox"
-            :checked="includeRegMarks"
-            :disabled="busy"
-            @change="emit('update:includeRegMarks', $event.target.checked)"
-          />
-          <span>Registration marks on film positives</span>
-        </label>
+        <p v-if="upscaledExport?.note" class="package-note">{{ upscaledExport.note }}</p>
 
-        <p v-if="exportPackage?.note" class="package-note">{{ exportPackage.note }}</p>
-
-        <template v-if="!exportPackage">
-          <button
-            type="button"
-            class="btn btn-primary full-btn"
-            :disabled="!visibleLayers.length || busy"
-            @click="emit('build-export')"
-          >
-            {{ exporting ? 'Upscaling Plates via NB3...' : 'Upscale & Build Print Package (NB3)' }}
-          </button>
-        </template>
-
-        <template v-else>
-          <button
-            type="button"
-            class="btn btn-primary full-btn"
-            :disabled="busy"
-            @click="emit('download-zip')"
-          >
-            Download Print Shop ZIP
-          </button>
-          <button
-            type="button"
-            class="btn btn-secondary btn-sm full-btn"
-            :disabled="!visibleLayers.length || busy"
-            @click="emit('build-export')"
-          >
-            {{ exporting ? 'Rebuilding...' : 'Rebuild Package' }}
-          </button>
-        </template>
+        <button
+          type="button"
+          class="btn full-btn"
+          :class="upscaledExport ? 'btn-secondary' : 'btn-primary'"
+          :disabled="!visibleLayers.length || busy"
+          @click="emit('upscale')"
+        >
+          {{
+            exporting
+              ? 'Upscaling via NB3...'
+              : upscaledExport
+                ? 'Re-Upscale Layers (NB3)'
+                : 'Upscale Ink Layers (NB3)'
+          }}
+        </button>
 
         <div v-if="errorMessage" class="error-box" role="alert">
           {{ errorMessage }}
@@ -142,139 +91,56 @@ function basename(path) {
 
     <div class="panel-block">
       <div class="block-head">
-        <h2>Print Shop Spec</h2>
-        <span class="spec-meta tabular">~{{ estimatedWidthInches }}" W</span>
+        <h2>Downloads</h2>
+        <span class="spec-meta tabular">{{ visibleLayers.length }} {{ visibleLayers.length === 1 ? 'ink' : 'inks' }}</span>
       </div>
 
-      <dl class="spec-list tabular">
-        <div class="spec-row">
-          <dt>Blank</dt>
-          <dd>Style 2001 Fine Jersey</dd>
-        </div>
-        <div class="spec-row">
-          <dt>Garment</dt>
-          <dd class="garment-val">
-            <span class="swatch-sq" :style="{ backgroundColor: activeColor.hex }" />
-            <span>{{ activeColor.name }} ({{ activeColor.hex.toUpperCase() }})</span>
-          </dd>
-        </div>
-        <div class="spec-row">
-          <dt>Style</dt>
-          <dd>{{ templateName || 'Custom Screen Print' }}</dd>
-        </div>
-        <div class="spec-row">
-          <dt>Screens</dt>
-          <dd>{{ visibleLayers.length }} spot {{ visibleLayers.length === 1 ? 'ink' : 'inks' }}</dd>
-        </div>
-      </dl>
-
-      <div v-if="recommendUnderbase" class="underbase-box">
-        Dark garment — flash white underbase screen recommended. Cutouts remain unprinted negative space.
-      </div>
-
-      <div class="ink-schedule tabular">
-        <div
-          v-for="(item, idx) in exportPackage ? exportPackage.separations : visibleLayers"
-          :key="item.index ?? idx"
-          class="schedule-row"
+      <div class="downloads-stack">
+        <button
+          type="button"
+          class="btn btn-primary full-btn"
+          :disabled="busy"
+          @click="emit('download-preview')"
         >
-          <div class="schedule-left">
-            <span class="swatch-sq" :style="{ backgroundColor: item.hex }" />
-            <strong>{{ item.label }}</strong>
-            <span>{{ item.hex.toUpperCase() }}</span>
+          Download Shirt Preview (.png)
+        </button>
+
+        <div class="ink-section">
+          <div class="file-group-label">Separate Ink Colors (Transparent PNG)</div>
+
+          <p v-if="!upscaledExport" class="upscale-hint">
+            Upscale above to download high-res separate ink PNGs.
+          </p>
+
+          <div v-else class="ink-files-list">
+            <button
+              v-for="layer in upscaledExport.layers"
+              :key="`ink-dl-${layer.index}`"
+              type="button"
+              class="file-btn tabular"
+              @click="emit('download-layer', layer)"
+            >
+              <span class="file-with-swatch">
+                <span class="swatch-sq" :style="{ backgroundColor: layer.hex }" />
+                <strong>{{ layer.label }}</strong>
+                <span class="hex-readout">{{ layer.hex }}</span>
+              </span>
+              <span class="file-act">Save PNG</span>
+            </button>
           </div>
-          <span v-if="item.cmyk" class="cmyk-readout">
-            CMYK {{ item.cmyk.join('/') }}
-          </span>
         </div>
-      </div>
-    </div>
-
-    <div v-if="exportPackage" class="panel-block">
-      <div class="block-head">
-        <h2>Individual Files</h2>
-        <span class="spec-meta">{{ exportPackage.separations.length * 2 + 2 }} assets</span>
-      </div>
-
-      <div class="files-list">
-        <button
-          v-if="exportPackage.mockup_preview_png_base64"
-          type="button"
-          class="file-btn"
-          @click="
-            emit('download-file', {
-              base64: exportPackage.mockup_preview_png_base64,
-              filename: 'mockup-shirt-preview.png',
-              mimeType: 'image/png',
-            })
-          "
-        >
-          <span>Composite Shirt Preview (.png)</span>
-          <span class="file-act">Save</span>
-        </button>
-
-        <button
-          type="button"
-          class="file-btn"
-          @click="
-            emit('download-file', {
-              base64: exportPackage.composite_artwork_png_base64,
-              filename: exportPackage.composite_filename,
-              mimeType: 'image/png',
-            })
-          "
-        >
-          <span>Composite Artwork RGBA (.png)</span>
-          <span class="file-act">Save</span>
-        </button>
-
-        <button type="button" class="file-btn" @click="emit('download-spec')">
-          <span>Print Shop Spec Sheet (.txt)</span>
-          <span class="file-act">Save</span>
-        </button>
-
-        <div class="file-group-label">Spot Ink Separations</div>
-        <button
-          v-for="sep in exportPackage.separations"
-          :key="`sep-dl-${sep.index}`"
-          type="button"
-          class="file-btn tabular"
-          @click="
-            emit('download-file', {
-              base64: sep.png_base64,
-              filename: basename(sep.filename),
-              mimeType: 'image/png',
-            })
-          "
-        >
-          <span class="file-with-swatch">
-            <span class="swatch-sq" :style="{ backgroundColor: sep.hex }" />
-            <span>{{ basename(sep.filename) }}</span>
-          </span>
-          <span class="file-act">Save</span>
-        </button>
-
-        <div class="file-group-label">Solid Black Film Positives (300 DPI)</div>
-        <button
-          v-for="film in exportPackage.film_positives"
-          :key="`film-dl-${film.index}`"
-          type="button"
-          class="file-btn tabular"
-          @click="
-            emit('download-file', {
-              base64: film.png_base64,
-              filename: basename(film.filename),
-              mimeType: 'image/png',
-            })
-          "
-        >
-          <span>{{ basename(film.filename) }}</span>
-          <span class="file-act">Save</span>
-        </button>
       </div>
     </div>
 
     <div class="panel-block brief-footer">
+      <div class="garment-summary tabular">
+        <span class="brief-label">Garment Ground</span>
+        <span class="garment-val">
+          <span class="swatch-sq" :style="{ backgroundColor: activeColor.hex }" />
+          <span>{{ activeColor.name }}</span>
+        </span>
+      </div>
+
       <div class="nav-actions">
         <button
           type="button"
@@ -401,27 +267,11 @@ function basename(path) {
   cursor: not-allowed;
 }
 
-.check-toggle {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--ink);
-  cursor: pointer;
-}
-
-.check-toggle input[type='checkbox'] {
-  accent-color: var(--ink);
-  width: 14px;
-  height: 14px;
-  flex-shrink: 0;
-}
-
-.package-note {
+.package-note,
+.upscale-hint {
   margin: 0;
   font-size: 11px;
-  line-height: 1.4;
+  line-height: 1.45;
   color: var(--ink-muted);
 }
 
@@ -429,99 +279,30 @@ function basename(path) {
   width: 100%;
 }
 
-.spec-list {
-  margin: 0;
+.downloads-stack {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  font-size: 12px;
+  gap: 16px;
 }
 
-.spec-row {
-  display: flex;
-  justify-content: space-between;
-  align-items: baseline;
-  gap: 10px;
-}
-
-.spec-row dt {
-  font-size: 11px;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  color: var(--ink-muted);
-}
-
-.spec-row dd {
-  margin: 0;
-  color: var(--ink);
-  font-weight: 600;
-  text-align: right;
-}
-
-.garment-val {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.swatch-sq {
-  width: 11px;
-  height: 11px;
-  border: 1px solid rgba(0, 0, 0, 0.28);
-  flex-shrink: 0;
-}
-
-.underbase-box {
-  margin-top: 12px;
-  padding: 9px 11px;
-  border: 1px solid var(--warn-border);
-  background: var(--warn-bg);
-  color: var(--warn-ink);
-  font-size: 11px;
-  line-height: 1.4;
-}
-
-.ink-schedule {
-  margin-top: 12px;
+.ink-section {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-}
-
-.schedule-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 6px 8px;
-  border: 1px solid var(--rule);
-  background: var(--surface-tint);
-  font-size: 11px;
-}
-
-.schedule-left {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-}
-
-.cmyk-readout {
-  color: var(--ink-muted);
-  font-size: 10px;
-}
-
-.files-list {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
+  gap: 8px;
 }
 
 .file-group-label {
-  margin-top: 6px;
   font-size: 10px;
   font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.05em;
   color: var(--ink-muted);
+}
+
+.ink-files-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
 }
 
 .file-btn {
@@ -530,7 +311,7 @@ function basename(path) {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 7px 10px;
+  padding: 8px 10px;
   border: 1px solid var(--rule);
   background: var(--paper);
   color: var(--ink);
@@ -551,6 +332,17 @@ function basename(path) {
   min-width: 0;
 }
 
+.swatch-sq {
+  width: 11px;
+  height: 11px;
+  border: 1px solid rgba(0, 0, 0, 0.28);
+  flex-shrink: 0;
+}
+
+.hex-readout {
+  color: var(--ink-muted);
+}
+
 .file-act {
   font-size: 10px;
   font-weight: 700;
@@ -561,7 +353,31 @@ function basename(path) {
 }
 
 .brief-footer {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
   background: var(--surface-tint);
+}
+
+.garment-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+}
+
+.brief-label {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--ink-muted);
+}
+
+.garment-val {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
 }
 
 .nav-actions {

@@ -16,8 +16,8 @@ from tee_agent.image_service import (
     generate_rgba_design,
     recolor_ink_layer,
     separate_ink_layers,
+    upscale_ink_layers,
 )
-from tee_agent.print_package import prepare_silk_screen_export
 from tee_agent.templates import SHIRT_COLORS, list_templates
 from tee_agent.validator import PromptDecision, evaluate_design_prompt
 
@@ -109,57 +109,35 @@ class RecolorLayerResponse(BaseModel):
     prompt_used: str
 
 
-class ExportLayerInput(BaseModel):
+class UpscaleLayerInput(BaseModel):
     index: int
     label: str
     hex: str
     png_base64: str
 
 
-class PrepareExportRequest(BaseModel):
-    layers: list[ExportLayerInput] = Field(..., min_length=1, max_length=3)
-    target_size: str = Field(default="4K", description="Target upscale resolution: 2K or 4K.")
-    include_registration_marks: bool = Field(
-        default=True, description="Include 4-corner crosshairs and plate slug on film positives."
-    )
-    template_name: str = Field(default="")
-    shirt_color_name: str = Field(default="")
-    shirt_color_hex: str = Field(default="#161616")
-    design_scale: int = Field(default=72)
-    design_offset_x: int = Field(default=0)
-    design_offset_y: int = Field(default=0)
-    mockup_preview_png_base64: str = Field(default="")
+class UpscaleLayersRequest(BaseModel):
+    layers: list[UpscaleLayerInput] = Field(..., min_length=1, max_length=3)
+    target_size: str = Field(default="4K", description="Target NB3 upscale resolution: 2K or 4K.")
 
 
-class ExportPlatePayload(BaseModel):
+class UpscaledLayerPayload(BaseModel):
     index: int
     label: str
     hex: str
-    rgb: list[int]
-    cmyk: list[int]
     filename: str
     png_base64: str
     width: int
     height: int
 
 
-class PrepareExportResponse(BaseModel):
+class UpscaleLayersResponse(BaseModel):
     target_size: str
     width: int
     height: int
-    dpi: int
     upscale_method: str
     note: Optional[str] = None
-    estimated_print_width_inches: float
-    recommend_underbase: bool
-    separations: list[ExportPlatePayload]
-    film_positives: list[ExportPlatePayload]
-    composite_artwork_png_base64: str
-    composite_filename: str
-    spec_sheet_text: str
-    spec_filename: str
-    zip_base64: str
-    zip_filename: str
+    layers: list[UpscaledLayerPayload]
 
 
 @app.get("/health")
@@ -279,24 +257,16 @@ def recolor_layer(req: RecolorLayerRequest) -> RecolorLayerResponse:
         raise HTTPException(status_code=500, detail=f"Layer recolor failed: {exc}") from exc
 
 
-@app.post("/api/prepare-export", response_model=PrepareExportResponse)
-def prepare_export(req: PrepareExportRequest) -> PrepareExportResponse:
+@app.post("/api/upscale-layers", response_model=UpscaleLayersResponse)
+def upscale_layers(req: UpscaleLayersRequest) -> UpscaleLayersResponse:
     try:
-        result = prepare_silk_screen_export(
+        result = upscale_ink_layers(
             layers=[layer.model_dump() for layer in req.layers],
             target_size=req.target_size,
-            include_registration_marks=req.include_registration_marks,
-            template_name=req.template_name,
-            shirt_color_name=req.shirt_color_name,
-            shirt_color_hex=req.shirt_color_hex,
-            design_scale=req.design_scale,
-            design_offset_x=req.design_offset_x,
-            design_offset_y=req.design_offset_y,
-            mockup_preview_png_base64=req.mockup_preview_png_base64,
         )
-        return PrepareExportResponse(**result)
+        return UpscaleLayersResponse(**result)
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"Export package build failed: {exc}") from exc
+        raise HTTPException(status_code=500, detail=f"Upscale failed: {exc}") from exc
 
 
 # Serve built Vue 3 SPA when deployed in production (Docker / Cloud Run)
