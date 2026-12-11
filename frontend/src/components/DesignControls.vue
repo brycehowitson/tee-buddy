@@ -5,7 +5,6 @@ const props = defineProps({
   topic: { type: String, required: true },
   shirtText: { type: String, required: true },
   artNotes: { type: String, required: true },
-  imageSize: { type: String, default: '1K' },
   maxInkColors: { type: Number, default: 2 },
   inkColors: { type: Array, default: () => ['#f7f7f5', '#c81e1e', '#e8b923'] },
   shirtColor: { type: Object, default: () => ({ name: 'Black', hex: '#161616' }) },
@@ -19,7 +18,6 @@ const emit = defineEmits([
   'update:topic',
   'update:shirtText',
   'update:artNotes',
-  'update:imageSize',
   'update:maxInkColors',
   'update:inkColors',
   'validate',
@@ -42,7 +40,7 @@ function updateInkColor(index, hex) {
   <section class="spec-section">
     <div class="section-head">
       <h2>Artwork Brief</h2>
-      <span class="head-note">Pre-flight checked before print</span>
+      <span class="head-note">Drafts at 1K · Upscaled at Export</span>
     </div>
 
     <div class="form-stack">
@@ -130,25 +128,6 @@ function updateInkColor(index, hex) {
             />
             <span>Ink {{ idx }} · {{ (inkColors[idx - 1] || '#ffffff').toUpperCase() }}</span>
           </label>
-        </div>
-      </div>
-
-      <div class="field">
-        <span class="label-row">
-          <span>Print Resolution</span>
-          <span class="sub">1K draft · 2K–4K production</span>
-        </span>
-        <div class="segmented-bar">
-          <button
-            v-for="sz in ['1K', '2K', '4K']"
-            :key="sz"
-            type="button"
-            class="seg-btn tabular"
-            :class="{ active: imageSize === sz }"
-            @click="emit('update:imageSize', sz)"
-          >
-            {{ sz }}
-          </button>
         </div>
       </div>
 

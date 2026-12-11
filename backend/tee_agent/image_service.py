@@ -20,6 +20,7 @@ logger = logging.getLogger(__name__)
 
 _DEFAULT_INK_COLORS = ("#F7F7F5", "#C81E1E", "#E8B923")
 _ALLOWED_IMAGE_SIZES = {"1K", "2K", "4K"}
+_UPSCALE_PIXEL_MAP = {"2K": 2048, "4K": 4096}
 
 
 def _normalize_hex(hex_color: str) -> str:
@@ -738,3 +739,80 @@ def recolor_ink_layer(
         "interaction_id": getattr(result, "id", None),
         "prompt_used": recolor_prompt,
     }
+
+
+def upscale_rgba_image(
+    png_base64: str,
+    target_size: str = "4K",
+) -> tuple[bytes, int, int, str]:
+    """Direct-upscale a transparent RGBA plate to 2K or 4K via NB3 task='upscale' or Lanczos fallback."""
+    settings = get_settings()
+    chosen_size = (target_size or "4K").upper()
+    if chosen_size not in _UPSCALE_PIXEL_MAP:
+        chosen_size = "4K"
+    target_px = _UPSCALE_PIXEL_MAP[chosen_size]
+
+    src_bytes = base64.b64decode(png_base64)
+    src_img = Image.open(BytesIO(src_bytes)).convert("RGBA")
+
+    if "nano-banana-3" in settings.image_model_id:
+        client = _build_image_client(use_v1beta=True)
+        # NB3 task='upscale' requires image-only input (text prompts cause 400 Invalid Argument).
+        payload_input = [
+            {
+                "type": "image",
+                "mime_type": "image/png",
+                "data": png_base64,
+            }
+        ]
+        gen_cfg = {"image_config": {"task": "upscale"}}
+
+        result = None
+        for resp_fmt in (
+            {
+                "type": "image",
+                "background": "transparent",
+                "image_size": chosen_size,
+                "mime_type": "image/png",
+            },
+            {
+                "type": "image",
+                "image_size": chosen_size,
+                "mime_type": "image/png",
+            },
+        ):
+            try:
+                result = client.interactions.create(
+                    model=settings.image_model_id,
+                    input=payload_input,
+                    generation_config=gen_cfg,
+                    response_format=resp_fmt,
+                )
+                break
+            except Exception as exc:
+                logger.warning("NB3 upscale attempt failed (%s): %s", resp_fmt.get("background", "auto"), exc)
+                result = None
+
+        if result is not None:
+            extracted = _extract_images_from_interaction(result)
+            if extracted:
+                up_img = Image.open(BytesIO(extracted[0]))
+                if has_meaningful_transparency(up_img):
+                    up_img = up_img.convert("RGBA")
+                else:
+                    # Preserve alpha from source plate cleanly (never corner-flood white ink).
+                    upscaled_alpha = src_img.getchannel("A").resize(
+                        up_img.size, Image.Resampling.LANCZOS
+                    )
+                    up_img = up_img.convert("RGBA")
+                    up_img.putalpha(upscaled_alpha)
+
+                out = BytesIO()
+                up_img.save(out, format="PNG", dpi=(300, 300))
+                return out.getvalue(), up_img.width, up_img.height, "nb3_upscale"
+
+    logger.warning("Using high-quality Lanczos upscale fallback for %s export.", chosen_size)
+    resized = src_img.resize((target_px, target_px), Image.Resampling.LANCZOS)
+    out = BytesIO()
+    resized.save(out, format="PNG", dpi=(300, 300))
+    return out.getvalue(), resized.width, resized.height, "lanczos_fallback"

@@ -31,15 +31,13 @@ const emit = defineEmits([
   'toggle-layer',
   'update-pending-hex',
   'recolor-layer',
-  'download-layer',
   'update:designScale',
   'update:designOffsetX',
   'update:designOffsetY',
   'update:blendInk',
   'update:wrinkleWarp',
   'reset-placement',
-  'download-artwork',
-  'download-preview',
+  'enter-export',
   'back-preview',
   'edit-brief',
 ])
@@ -119,16 +117,6 @@ const methodLabel = computed(() => {
               @click="emit('recolor-layer', layer.index)"
             >
               {{ recoloringIndex === layer.index ? 'Recoloring...' : 'Recolor' }}
-            </button>
-
-            <button
-              type="button"
-              class="btn btn-secondary btn-xs"
-              :disabled="busy"
-              :title="`Download ${layer.label} transparent PNG plate`"
-              @click="emit('download-layer', layer)"
-            >
-              PNG
             </button>
           </div>
         </div>
@@ -237,30 +225,22 @@ const methodLabel = computed(() => {
 
     <div class="panel-block export-block">
       <div class="block-head">
-        <h2>Export Files</h2>
-        <span v-if="meta?.width" class="spec-meta tabular">
-          {{ meta.width }}×{{ meta.height }} RGBA
-        </span>
+        <h2>Production Export</h2>
+        <span class="spec-meta">2K / 4K NB3 Upscale</span>
       </div>
 
-      <div class="export-stack">
-        <button
-          type="button"
-          class="btn btn-primary"
-          :disabled="!designPngBase64 || busy"
-          @click="emit('download-preview')"
-        >
-          Download Shirt Preview
-        </button>
-        <button
-          type="button"
-          class="btn btn-secondary"
-          :disabled="(!designPngBase64 && !inkLayers.length) || !hasVisibleLayer || busy"
-          @click="emit('download-artwork')"
-        >
-          Download Artwork PNG
-        </button>
-      </div>
+      <p v-if="!hasVisibleLayer" class="layer-note" style="color: var(--signal)">
+        Show at least one ink layer to continue to Export.
+      </p>
+
+      <button
+        type="button"
+        class="btn btn-primary full-btn"
+        :disabled="(!designPngBase64 && !inkLayers.length) || !hasVisibleLayer || busy"
+        @click="emit('enter-export')"
+      >
+        Continue to Export &amp; Upscale →
+      </button>
     </div>
 
     <div class="panel-block brief-footer">
@@ -524,10 +504,8 @@ const methodLabel = computed(() => {
   color: var(--ink-muted);
 }
 
-.export-stack {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
+.full-btn {
+  width: 100%;
 }
 
 .brief-footer {

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import sys
+import zipfile
 from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
@@ -21,6 +22,13 @@ from tee_agent.image_service import (  # noqa: E402
     recolor_ink_layer,
     separate_ink_layers,
     separate_inks_by_color,
+    upscale_rgba_image,
+)
+from tee_agent.print_package import (  # noqa: E402
+    create_film_positive,
+    hex_to_cmyk,
+    is_dark_garment,
+    prepare_silk_screen_export,
 )
 from tee_agent.templates import get_template, list_templates  # noqa: E402
 from tee_agent.validator import evaluate_design_prompt, run_deterministic_checks  # noqa: E402
@@ -330,3 +338,139 @@ def test_recolor_ink_layer_calls_nb3():
     assert kwargs["response_format"]["background"] == "transparent"
     assert kwargs["response_format"]["mime_type"] == "image/png"
     assert "#2E86AB" in kwargs["input"][1]["text"]
+
+
+def test_hex_to_cmyk_and_dark_garment():
+    assert hex_to_cmyk("#000000") == (0, 0, 0, 100)
+    assert hex_to_cmyk("#FFFFFF") == (0, 0, 0, 0)
+    assert hex_to_cmyk("#FF0000") == (0, 100, 100, 0)
+    assert is_dark_garment("#161616") is True
+    assert is_dark_garment("#F7F7F5") is False
+
+
+def test_create_film_positive_black_ink_and_registration_marks():
+    plate = Image.new("RGBA", (100, 100), (0, 0, 0, 0))
+    ImageDraw.Draw(plate).rectangle((30, 30, 70, 70), fill=(200, 30, 30, 255))
+    plate_bytes = _make_png_bytes(plate)
+
+    film_bytes = create_film_positive(
+        plate_png_bytes=plate_bytes,
+        plate_number=1,
+        total_plates=2,
+        ink_label="Ink 1",
+        ink_hex="#C81E1E",
+        include_registration_marks=True,
+    )
+    film_img = Image.open(BytesIO(film_bytes))
+    assert film_img.width > 100
+    assert film_img.height > film_img.width
+    # Artwork region converted from red to solid black (0, 0, 0, 255)
+    pad = max(64, int(100 * 0.05))
+    center_px = film_img.getpixel((pad + 50, pad + 50))
+    assert center_px == (0, 0, 0, 255)
+
+    # Without registration marks keeps exact plate geometry
+    no_marks_bytes = create_film_positive(
+        plate_png_bytes=plate_bytes,
+        plate_number=1,
+        total_plates=2,
+        ink_label="Ink 1",
+        ink_hex="#C81E1E",
+        include_registration_marks=False,
+    )
+    no_marks_img = Image.open(BytesIO(no_marks_bytes))
+    assert no_marks_img.size == (100, 100)
+    assert no_marks_img.getpixel((50, 50)) == (0, 0, 0, 255)
+
+
+def test_upscale_rgba_image_uses_nb3_image_only_input_and_fallback():
+    src = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
+    ImageDraw.Draw(src).rectangle((16, 16, 48, 48), fill=(255, 255, 255, 255))
+    src_b64 = base64.b64encode(_make_png_bytes(src)).decode("ascii")
+
+    # Mock NB3 returning opaque high-res white image (verifies white ink alpha preservation)
+    nb3_opaque = Image.new("RGB", (2048, 2048), (255, 255, 255))
+    nb3_b64 = base64.b64encode(_make_png_bytes(nb3_opaque)).decode("ascii")
+    fake_client = MagicMock()
+    fake_client.interactions.create.return_value = SimpleNamespace(
+        id="int_up",
+        output_image=SimpleNamespace(data=nb3_b64),
+    )
+
+    with patch("tee_agent.image_service._build_image_client", return_value=fake_client):
+        up_bytes, w, h, method = upscale_rgba_image(src_b64, target_size="2K")
+
+    assert method == "nb3_upscale"
+    assert (w, h) == (2048, 2048)
+    kwargs = fake_client.interactions.create.call_args.kwargs
+    assert kwargs["generation_config"] == {"image_config": {"task": "upscale"}}
+    assert len(kwargs["input"]) == 1
+    assert kwargs["input"][0]["type"] == "image"
+    up_img = Image.open(BytesIO(up_bytes))
+    # White corners stay transparent, white center stays opaque
+    assert up_img.getpixel((10, 10))[3] == 0
+    assert up_img.getpixel((1024, 1024)) == (255, 255, 255, 255)
+    assert round(up_img.info["dpi"][0]) == 300
+
+    # When NB3 fails completely, cleanly falls back to Lanczos resize
+    fake_client.interactions.create.side_effect = RuntimeError("quota")
+    with patch("tee_agent.image_service._build_image_client", return_value=fake_client):
+        fb_bytes, fw, fh, fb_method = upscale_rgba_image(src_b64, target_size="2K")
+
+    assert fb_method == "lanczos_fallback"
+    assert (fw, fh) == (2048, 2048)
+    fb_img = Image.open(BytesIO(fb_bytes))
+    assert fb_img.getpixel((10, 10))[3] == 0
+    assert fb_img.getpixel((1024, 1024))[3] == 255
+
+
+def test_prepare_silk_screen_export_builds_complete_zip():
+    plate1 = Image.new("RGBA", (60, 60), (0, 0, 0, 0))
+    ImageDraw.Draw(plate1).rectangle((5, 5, 25, 55), fill=(247, 247, 245, 255))
+    plate2 = Image.new("RGBA", (60, 60), (0, 0, 0, 0))
+    ImageDraw.Draw(plate2).rectangle((30, 5, 55, 55), fill=(200, 30, 30, 255))
+
+    p1_b64 = base64.b64encode(_make_png_bytes(plate1)).decode("ascii")
+    p2_b64 = base64.b64encode(_make_png_bytes(plate2)).decode("ascii")
+    mockup_b64 = base64.b64encode(_make_png_bytes(Image.new("RGB", (40, 40), (20, 20, 20)))).decode("ascii")
+
+    def fake_upscale(png_b64: str, target_size: str = "4K"):
+        src = Image.open(BytesIO(base64.b64decode(png_b64))).convert("RGBA")
+        up = src.resize((240, 240), Image.Resampling.NEAREST)
+        return _make_png_bytes(up), 240, 240, "nb3_upscale"
+
+    with patch("tee_agent.print_package.upscale_rgba_image", side_effect=fake_upscale):
+        pkg = prepare_silk_screen_export(
+            layers=[
+                {"index": 0, "label": "Ink 1", "hex": "#F7F7F5", "png_base64": p1_b64},
+                {"index": 1, "label": "Ink 2", "hex": "#C81E1E", "png_base64": p2_b64},
+            ],
+            target_size="4K",
+            include_registration_marks=True,
+            template_name="Retro 80s",
+            shirt_color_name="Black",
+            shirt_color_hex="#161616",
+            design_scale=72,
+            mockup_preview_png_base64=mockup_b64,
+        )
+
+    assert pkg["upscale_method"] == "nb3_upscale"
+    assert pkg["width"] == 240
+    assert pkg["height"] == 240
+    assert pkg["recommend_underbase"] is True
+    assert pkg["estimated_print_width_inches"] == 11.0
+    assert len(pkg["separations"]) == 2
+    assert len(pkg["film_positives"]) == 2
+
+    with zipfile.ZipFile(BytesIO(base64.b64decode(pkg["zip_base64"]))) as zf:
+        names = set(zf.namelist())
+        assert "README-PRINT-SPEC.txt" in names
+        assert "mockup-shirt-preview.png" in names
+        assert "composite-artwork-rgba.png" in names
+        assert "ink-separations/01-ink-1-F7F7F5.png" in names
+        assert "ink-separations/02-ink-2-C81E1E.png" in names
+        assert "film-positives/01-film-ink-1-F7F7F5.png" in names
+        assert "film-positives/02-film-ink-2-C81E1E.png" in names
+        spec = zf.read("README-PRINT-SPEC.txt").decode("utf-8")
+        assert "UNDERBASE" in spec.upper() or "underbase" in spec
+        assert "Black (#161616)" in spec

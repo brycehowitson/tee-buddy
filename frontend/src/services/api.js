@@ -51,3 +51,12 @@ export async function recolorLayer(payload) {
   })
   return handleJson(res)
 }
+
+export async function prepareExport(payload) {
+  const res = await fetch('/api/prepare-export', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  })
+  return handleJson(res)
+}

@@ -424,7 +424,13 @@ function downloadVisibleArtworkPng() {
   link.click()
 }
 
-defineExpose({ downloadCompositePreview, downloadVisibleArtworkPng })
+function getCompositePreviewBase64() {
+  const canvas = canvasRef.value
+  if (!canvas || (!props.designPngBase64 && props.layers.length === 0)) return ''
+  return canvas.toDataURL('image/png').split(',')[1] || ''
+}
+
+defineExpose({ downloadCompositePreview, downloadVisibleArtworkPng, getCompositePreviewBase64 })
 
 watch(() => props.designPngBase64, loadDesignImage)
 

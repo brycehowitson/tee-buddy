@@ -1,15 +1,17 @@
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import TemplateSelector from './components/TemplateSelector.vue'
 import DesignControls from './components/DesignControls.vue'
 import ShirtCanvas from './components/ShirtCanvas.vue'
 import ColorWall from './components/ColorWall.vue'
 import PreviewPanel from './components/PreviewPanel.vue'
 import RefinementPanel from './components/RefinementPanel.vue'
+import ExportPanel from './components/ExportPanel.vue'
 import {
   fetchHealth,
   fetchTemplates,
   generateDesign,
+  prepareExport,
   recolorLayer,
   separateLayers,
   validateDesignPrompt,
@@ -19,7 +21,7 @@ const health = ref(null)
 const templates = ref([])
 const shirtColors = ref([])
 
-// 1: Brief -> 2: Preview -> 3: Refine
+// 1: Brief -> 2: Preview -> 3: Refine -> 4: Export
 const currentStep = ref(1)
 
 const selectedTemplateId = ref('retro-80s')
@@ -28,7 +30,6 @@ const customHex = ref('')
 const topic = ref('')
 const shirtText = ref('')
 const artNotes = ref('')
-const imageSize = ref('1K')
 const maxInkColors = ref(2)
 const inkColors = ref(['#f7f7f5', '#c81e1e', '#e8b923'])
 
@@ -41,8 +42,13 @@ const blendInk = ref(true)
 const wrinkleWarp = ref(true)
 const hasDisplacement = ref(false)
 
-const previewCanvasRef = ref(null)
-const refineCanvasRef = ref(null)
+// Step 4 export & upscale settings
+const exportResolution = ref('4K')
+const includeRegMarks = ref(true)
+const exporting = ref(false)
+const exportPackage = ref(null)
+
+const exportCanvasRef = ref(null)
 
 const validating = ref(false)
 const generating = ref(false)
@@ -60,13 +66,22 @@ const inkLayers = ref([])
 const layerMethod = ref('')
 const layerNote = ref('')
 
-const busy = computed(() => generating.value || separating.value || recoloringIndex.value >= 0)
+const busy = computed(
+  () => generating.value || separating.value || recoloringIndex.value >= 0 || exporting.value
+)
+
+const visibleInkLayers = computed(() =>
+  inkLayers.value.filter((layer) => layer.visible !== false)
+)
 
 const canvasStatusMessage = computed(() => {
-  if (generating.value) return 'Generating transparent RGBA print...'
+  if (generating.value) return 'Generating 1K transparent RGBA print...'
   if (separating.value) return 'Separating ink layers via Nano Banana 3...'
   if (recoloringIndex.value >= 0) {
     return `Recoloring Ink ${recoloringIndex.value + 1} via Nano Banana 3...`
+  }
+  if (exporting.value) {
+    return `Upscaling ink plates to ${exportResolution.value} via Nano Banana 3...`
   }
   return ''
 })
@@ -96,6 +111,24 @@ const activeTemplateName = computed(() => {
   return templates.value.find((t) => t.id === selectedTemplateId.value)?.name || ''
 })
 
+// Clear stale export package if garment color, placement, finish, or export options change
+watch(
+  [
+    selectedColorId,
+    customHex,
+    designScale,
+    designOffsetX,
+    designOffsetY,
+    blendInk,
+    wrinkleWarp,
+    exportResolution,
+    includeRegMarks,
+  ],
+  () => {
+    exportPackage.value = null
+  }
+)
+
 onMounted(async () => {
   try {
     const [tplData, healthData] = await Promise.all([
@@ -124,13 +157,13 @@ async function goToStep(step) {
   if (busy.value) return
   if (step > 1 && !designPngBase64.value) return
 
-  if (step === 3 && inkLayers.value.length === 0) {
-    await handleEnterRefine()
+  if ((step === 3 || step === 4) && inkLayers.value.length === 0) {
+    await handleEnterRefine(step)
     return
   }
 
   currentStep.value = step
-  if (step === 1) {
+  if (step === 1 || step === 4) {
     previewZoom.value = 1
   }
   window.scrollTo({ top: 0, behavior: 'smooth' })
@@ -146,36 +179,27 @@ function handleResetPlacement() {
   designOffsetY.value = 0
 }
 
-function handleDownloadArtwork() {
-  if (currentStep.value === 3 && refineCanvasRef.value) {
-    refineCanvasRef.value.downloadVisibleArtworkPng()
-    return
-  }
-  if (currentStep.value === 2 && previewCanvasRef.value) {
-    previewCanvasRef.value.downloadVisibleArtworkPng()
-    return
-  }
-  if (!designPngBase64.value) return
+function basename(path) {
+  return (path || '').split('/').pop() || 'file.png'
+}
+
+function downloadBase64File(base64, mimeType, filename) {
+  if (!base64) return
   const link = document.createElement('a')
-  link.href = `data:image/png;base64,${designPngBase64.value}`
-  link.download = 'tee-buddy-artwork-rgba.png'
+  link.href = `data:${mimeType};base64,${base64}`
+  link.download = filename
   link.click()
 }
 
-function handleDownloadPreview() {
-  if (currentStep.value === 3) {
-    refineCanvasRef.value?.downloadCompositePreview()
-  } else {
-    previewCanvasRef.value?.downloadCompositePreview()
-  }
-}
-
-function handleDownloadSingleLayer(layer) {
-  if (!layer?.png_base64) return
+function downloadTextFile(text, filename) {
+  if (!text) return
+  const blob = new Blob([text], { type: 'text/plain;charset=utf-8' })
+  const url = URL.createObjectURL(blob)
   const link = document.createElement('a')
-  link.href = `data:image/png;base64,${layer.png_base64}`
-  link.download = `tee-buddy-ink-${layer.index + 1}.png`
+  link.href = url
+  link.download = filename
   link.click()
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 
 function handleUseExample(tpl) {
@@ -227,7 +251,7 @@ async function handleGenerate() {
       topic: topic.value,
       shirt_text: shirtText.value,
       art_direction_notes: artNotes.value,
-      image_size: imageSize.value,
+      image_size: '1K',
       shirt_color_name: activeShirtColor.value.name,
       shirt_color_hex: activeShirtColor.value.hex,
       max_ink_colors: maxInkColors.value,
@@ -241,6 +265,7 @@ async function handleGenerate() {
       inkLayers.value = []
       layerMethod.value = ''
       layerNote.value = ''
+      exportPackage.value = null
       designMeta.value = {
         model_used: res.model_used,
         native_rgba_used: res.native_rgba_used,
@@ -258,10 +283,11 @@ async function handleGenerate() {
   }
 }
 
-async function handleEnterRefine() {
+async function handleEnterRefine(destinationStep = 3) {
   if (!designPngBase64.value) return
   if (inkLayers.value.length > 0) {
-    currentStep.value = 3
+    currentStep.value = destinationStep
+    if (destinationStep === 4) previewZoom.value = 1
     window.scrollTo({ top: 0, behavior: 'smooth' })
     return
   }
@@ -277,7 +303,7 @@ async function handleEnterRefine() {
       design_png_base64: designPngBase64.value,
       ink_colors: inks,
       interaction_id: generationInteractionId.value || null,
-      image_size: imageSize.value,
+      image_size: '1K',
     })
 
     inkLayers.value = (res.layers || []).map((layer) => ({
@@ -288,7 +314,9 @@ async function handleEnterRefine() {
     }))
     layerMethod.value = res.method || ''
     layerNote.value = res.note || ''
-    currentStep.value = 3
+    exportPackage.value = null
+    currentStep.value = destinationStep
+    if (destinationStep === 4) previewZoom.value = 1
     window.scrollTo({ top: 0, behavior: 'smooth' })
   } catch (err) {
     errorMessage.value = err.message
@@ -298,6 +326,7 @@ async function handleEnterRefine() {
 }
 
 function handleToggleLayer(index) {
+  exportPackage.value = null
   inkLayers.value = inkLayers.value.map((layer) =>
     layer.index === index ? { ...layer, visible: !(layer.visible !== false) } : layer
   )
@@ -332,10 +361,11 @@ async function handleRecolorLayer(index) {
       layer_label: target.label,
       shirt_color_name: activeShirtColor.value.name,
       shirt_color_hex: activeShirtColor.value.hex,
-      image_size: imageSize.value,
+      image_size: '1K',
       previous_interaction_id: prevId,
     })
 
+    exportPackage.value = null
     inkLayers.value = inkLayers.value.map((layer) =>
       layer.index === index
         ? {
@@ -353,6 +383,53 @@ async function handleRecolorLayer(index) {
     errorMessage.value = err.message
   } finally {
     recoloringIndex.value = -1
+  }
+}
+
+function handleEnterExport() {
+  if (!visibleInkLayers.value.length) return
+  previewZoom.value = 1
+  errorMessage.value = ''
+  currentStep.value = 4
+  window.scrollTo({ top: 0, behavior: 'smooth' })
+}
+
+async function handlePrepareExport() {
+  if (!visibleInkLayers.value.length) {
+    errorMessage.value = 'Show at least one ink layer before exporting.'
+    return
+  }
+
+  exporting.value = true
+  errorMessage.value = ''
+  try {
+    const mockupB64 = exportCanvasRef.value?.getCompositePreviewBase64() || ''
+    const res = await prepareExport({
+      layers: visibleInkLayers.value.map((layer) => ({
+        index: layer.index,
+        label: layer.label,
+        hex: layer.hex,
+        png_base64: layer.png_base64,
+      })),
+      target_size: exportResolution.value,
+      include_registration_marks: includeRegMarks.value,
+      template_name: activeTemplateName.value,
+      shirt_color_name: activeShirtColor.value.name,
+      shirt_color_hex: activeShirtColor.value.hex,
+      design_scale: designScale.value,
+      design_offset_x: designOffsetX.value,
+      design_offset_y: designOffsetY.value,
+      mockup_preview_png_base64: mockupB64,
+    })
+
+    exportPackage.value = {
+      ...res,
+      mockup_preview_png_base64: mockupB64,
+    }
+  } catch (err) {
+    errorMessage.value = err.message
+  } finally {
+    exporting.value = false
   }
 }
 </script>
@@ -391,16 +468,29 @@ async function handleRecolorLayer(index) {
           class="step-btn"
           :class="{ active: currentStep === 3 }"
           :disabled="!designPngBase64 || busy"
-          :title="designPngBase64 ? 'Separate ink layers, recolor, and export' : 'Generate artwork first'"
+          :title="designPngBase64 ? 'Separate ink layers, recolor, and place' : 'Generate artwork first'"
           @click="goToStep(3)"
         >
           3. Refine
         </button>
+        <button
+          type="button"
+          class="step-btn"
+          :class="{ active: currentStep === 4 }"
+          :disabled="!designPngBase64 || busy"
+          :title="designPngBase64 ? 'Upscale via NB3 & export print-shop package' : 'Generate artwork first'"
+          @click="goToStep(4)"
+        >
+          4. Export
+        </button>
       </nav>
 
       <div class="masthead-right tabular">
-        <span v-if="designMeta?.width" class="spec-item">
-          {{ designMeta.width }}×{{ designMeta.height }} RGBA
+        <span v-if="exportPackage" class="spec-item">
+          {{ exportPackage.width }}×{{ exportPackage.height }} · {{ exportPackage.dpi }} DPI
+        </span>
+        <span v-else-if="designMeta?.width" class="spec-item">
+          {{ designMeta.width }}×{{ designMeta.height }} Draft
         </span>
         <span class="spec-item">100% Cotton Blank</span>
       </div>
@@ -467,7 +557,6 @@ async function handleRecolorLayer(index) {
           v-model:topic="topic"
           v-model:shirt-text="shirtText"
           v-model:art-notes="artNotes"
-          v-model:image-size="imageSize"
           v-model:max-ink-colors="maxInkColors"
           v-model:ink-colors="inkColors"
           :shirt-color="activeShirtColor"
@@ -515,7 +604,6 @@ async function handleRecolorLayer(index) {
         </div>
 
         <ShirtCanvas
-          ref="previewCanvasRef"
           :active-color="activeShirtColor"
           :design-png-base64="designPngBase64"
           :layers="inkLayers"
@@ -546,17 +634,15 @@ async function handleRecolorLayer(index) {
           :separating="separating"
           :error-message="errorMessage"
           @select-color="selectedColorId = $event"
-          @enter-refine="handleEnterRefine"
+          @enter-refine="handleEnterRefine(3)"
           @edit-brief="goToStep(1)"
           @regenerate="handleGenerate"
-          @download-artwork="handleDownloadArtwork"
-          @download-preview="handleDownloadPreview"
         />
       </div>
     </main>
 
-    <!-- STEP 3: REFINE & EXPORT (Large Multi-Layer Stage + Per-Ink Toggle & NB3 Recolor) -->
-    <main v-else class="workspace workspace-step3">
+    <!-- STEP 3: REFINE (Large Multi-Layer Stage + Per-Ink Toggle & NB3 Recolor + Placement) -->
+    <main v-else-if="currentStep === 3" class="workspace workspace-step3">
       <div class="stage-column">
         <div class="stage-bar">
           <div class="garment-tag tabular">
@@ -583,7 +669,6 @@ async function handleRecolorLayer(index) {
         </div>
 
         <ShirtCanvas
-          ref="refineCanvasRef"
           :active-color="activeShirtColor"
           :design-png-base64="designPngBase64"
           :layers="inkLayers"
@@ -625,11 +710,142 @@ async function handleRecolorLayer(index) {
           @toggle-layer="handleToggleLayer"
           @update-pending-hex="handleUpdatePendingHex"
           @recolor-layer="handleRecolorLayer"
-          @download-layer="handleDownloadSingleLayer"
           @reset-placement="handleResetPlacement"
-          @download-artwork="handleDownloadArtwork"
-          @download-preview="handleDownloadPreview"
+          @enter-export="handleEnterExport"
           @back-preview="goToStep(2)"
+          @edit-brief="goToStep(1)"
+        />
+      </div>
+    </main>
+
+    <!-- STEP 4: EXPORT (NB3 Upscale + Separation Plates Proof Grid + Silk-Screen ZIP) -->
+    <main v-else class="workspace workspace-step4">
+      <div class="stage-column">
+        <div class="stage-bar">
+          <div class="garment-tag tabular">
+            <strong>{{ activeShirtColor.name }}</strong>
+            <span class="hex-readout">{{ activeShirtColor.hex.toUpperCase() }}</span>
+          </div>
+          <span class="stage-note tabular">
+            {{
+              exportPackage
+                ? `${exportPackage.width}×${exportPackage.height} · ${exportPackage.dpi} DPI`
+                : '1K Draft · Ready to Upscale'
+            }}
+          </span>
+        </div>
+
+        <ShirtCanvas
+          ref="exportCanvasRef"
+          :active-color="activeShirtColor"
+          :design-png-base64="designPngBase64"
+          :layers="inkLayers"
+          :design-scale="designScale"
+          :design-offset-x="designOffsetX"
+          :design-offset-y="designOffsetY"
+          :blend-ink="blendInk"
+          :wrinkle-warp="wrinkleWarp"
+          :preview-zoom="1"
+          :generating="exporting"
+          :status-message="canvasStatusMessage"
+          @layers-ready="handleLayersReady"
+        />
+
+        <section v-if="exportPackage" class="plates-proof-section">
+          <div class="proof-head tabular">
+            <h2>Separation Plates &amp; Film Positives</h2>
+            <span>{{ exportPackage.width }}×{{ exportPackage.height }} px · {{ exportPackage.dpi }} DPI</span>
+          </div>
+
+          <div class="plates-grid">
+            <div
+              v-for="(sep, idx) in exportPackage.separations"
+              :key="`plate-proof-${sep.index}`"
+              class="plate-pair-card"
+            >
+              <div class="plate-pair-header tabular">
+                <span class="plate-title">
+                  <span class="swatch-sq" :style="{ backgroundColor: sep.hex }" />
+                  <strong>{{ sep.label }}</strong>
+                  <span class="hex-readout">{{ sep.hex }}</span>
+                </span>
+                <span class="cmyk-tag">CMYK {{ sep.cmyk.join('/') }}</span>
+              </div>
+
+              <div class="plate-pair-thumbs">
+                <div class="plate-thumb-col">
+                  <div class="plate-thumb-box checker">
+                    <img
+                      :src="`data:image/png;base64,${sep.png_base64}`"
+                      :alt="`${sep.label} ink separation`"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    class="plate-dl-btn tabular"
+                    @click="downloadBase64File(sep.png_base64, 'image/png', basename(sep.filename))"
+                  >
+                    Ink Separation (.png)
+                  </button>
+                </div>
+
+                <div
+                  v-if="exportPackage.film_positives[idx]"
+                  class="plate-thumb-col"
+                >
+                  <div class="plate-thumb-box checker">
+                    <img
+                      :src="`data:image/png;base64,${exportPackage.film_positives[idx].png_base64}`"
+                      :alt="`${sep.label} solid black film positive`"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    class="plate-dl-btn tabular"
+                    @click="
+                      downloadBase64File(
+                        exportPackage.film_positives[idx].png_base64,
+                        'image/png',
+                        basename(exportPackage.film_positives[idx].filename)
+                      )
+                    "
+                  >
+                    Film Positive (.png)
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      <div class="inspector-column">
+        <ExportPanel
+          v-model:export-resolution="exportResolution"
+          v-model:include-reg-marks="includeRegMarks"
+          :active-color="activeShirtColor"
+          :template-name="activeTemplateName"
+          :visible-layers="visibleInkLayers"
+          :design-scale="designScale"
+          :export-package="exportPackage"
+          :exporting="exporting"
+          :busy="busy"
+          :error-message="errorMessage"
+          @build-export="handlePrepareExport"
+          @download-zip="
+            exportPackage &&
+              downloadBase64File(
+                exportPackage.zip_base64,
+                'application/zip',
+                exportPackage.zip_filename
+              )
+          "
+          @download-file="downloadBase64File($event.base64, $event.mimeType, $event.filename)"
+          @download-spec="
+            exportPackage &&
+              downloadTextFile(exportPackage.spec_sheet_text, exportPackage.spec_filename)
+          "
+          @back-refine="goToStep(3)"
           @edit-brief="goToStep(1)"
         />
       </div>
@@ -744,19 +960,20 @@ async function handleRecolorLayer(index) {
   align-items: start;
 }
 
-/* Step 1: Compact preview on left, spacious brief & templates on right */
 .workspace-step1 {
   grid-template-columns: 360px minmax(0, 1fr);
 }
 
-/* Step 2: Large studio preview stage on left, colorway & separate CTA on right */
 .workspace-step2 {
   grid-template-columns: minmax(0, 1fr) 360px;
 }
 
-/* Step 3: Large multi-layer studio stage on left, ink layers/recolor/placement on right */
 .workspace-step3 {
   grid-template-columns: minmax(0, 1fr) 380px;
+}
+
+.workspace-step4 {
+  grid-template-columns: minmax(0, 1fr) 400px;
 }
 
 .stage-column {
@@ -764,6 +981,15 @@ async function handleRecolorLayer(index) {
   position: sticky;
   top: 54px;
   background: var(--paper);
+}
+
+.workspace-step4 .stage-column {
+  position: static;
+}
+
+.workspace-step4 .inspector-column {
+  position: sticky;
+  top: 54px;
 }
 
 .stage-bar {
@@ -849,6 +1075,129 @@ async function handleRecolorLayer(index) {
   letter-spacing: 0.03em;
 }
 
+/* Step 4 Separation Plates Proof Grid */
+.plates-proof-section {
+  border-top: 1px solid var(--rule-strong);
+  padding: 20px 24px 28px;
+  background: var(--paper);
+}
+
+.proof-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  margin-bottom: 14px;
+}
+
+.proof-head h2 {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.proof-head span {
+  font-size: 11px;
+  color: var(--ink-muted);
+}
+
+.plates-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 14px;
+}
+
+.plate-pair-card {
+  border: 1px solid var(--rule);
+  background: var(--surface-tint);
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.plate-pair-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.plate-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.swatch-sq {
+  width: 11px;
+  height: 11px;
+  border: 1px solid rgba(0, 0, 0, 0.25);
+  flex-shrink: 0;
+}
+
+.cmyk-tag {
+  font-size: 10px;
+  color: var(--ink-muted);
+}
+
+.plate-pair-thumbs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.plate-thumb-col {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.plate-thumb-box {
+  aspect-ratio: 1 / 1;
+  border: 1px solid var(--rule);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 6px;
+}
+
+.plate-thumb-box.checker {
+  background-color: #f3f2ee;
+  background-image:
+    linear-gradient(45deg, #dfddd7 25%, transparent 25%),
+    linear-gradient(-45deg, #dfddd7 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, #dfddd7 75%),
+    linear-gradient(-45deg, transparent 75%, #dfddd7 75%);
+  background-size: 14px 14px;
+  background-position: 0 0, 0 7px, 7px -7px, -7px 0;
+}
+
+.plate-thumb-box img {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+}
+
+.plate-dl-btn {
+  padding: 6px 8px;
+  border: 1px solid var(--rule-strong);
+  background: var(--paper);
+  color: var(--ink);
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  transition: background-color var(--transition), color var(--transition);
+}
+
+.plate-dl-btn:hover {
+  background: var(--ink);
+  color: var(--paper);
+}
+
 @media (max-width: 960px) {
   .masthead {
     grid-template-columns: auto 1fr;
@@ -867,12 +1216,17 @@ async function handleRecolorLayer(index) {
 
   .workspace-step1,
   .workspace-step2,
-  .workspace-step3 {
+  .workspace-step3,
+  .workspace-step4 {
     grid-template-columns: 1fr;
   }
 
-  .stage-column {
+  .stage-column,
+  .workspace-step4 .inspector-column {
     position: static;
+  }
+
+  .stage-column {
     border-right: none;
     border-bottom: 1px solid var(--rule-strong);
   }

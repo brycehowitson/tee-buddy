@@ -41,11 +41,12 @@
 ---
 
 ## Layout & Signature Moves
-1. **Three-Step Studio Workflow (`App.vue`):**
-   * **Masthead Stepper:** Sharp `1px` segmented toggle (`1. Brief` / `2. Preview` / `3. Refine`). Automatically advances to Preview once artwork is generated, then separates spot inks via Nano Banana 3 when entering Refine.
-   * **Step 1 — Brief (`360px` / `1fr`):** Compact sticky garment preview (`ShirtCanvas.vue`) + Garment Color Wall (`ColorWall.vue`) on the left, paired with the Print Style matrix (`TemplateSelector.vue`) and 1–3 spot-ink Artwork Brief form (`DesignControls.vue`) on the right.
-   * **Step 2 — Preview (`1fr` / `360px`):** Full-height daylight garment stage (`ShirtCanvas.vue`) with `1×` / `1.75×` / `2.5×` zoom on the left, paired with `PreviewPanel.vue` for garment colorway inspection, spot-ink proof, quick PNG exports, and `Separate Ink Layers & Refine` trigger.
-   * **Step 3 — Refine (`1fr` / `380px`):** Multi-layer `ShirtCanvas.vue` stage paired with `RefinementPanel.vue` for per-ink `Show`/`Hide` toggles, Nano Banana 3 exact-HEX ink recoloring, per-plate PNG downloads, colorway swaps, placement sliders, ink blend/wrinkle finish, and composite/visible-artwork exports.
+1. **Four-Step Studio Workflow (`App.vue`):**
+   * **Masthead Stepper:** Sharp `1px` segmented toggle (`1. Brief` / `2. Preview` / `3. Refine` / `4. Export`).
+   * **Step 1 — Brief (`360px` / `1fr`):** Compact sticky garment preview (`ShirtCanvas.vue`) + Garment Color Wall (`ColorWall.vue`) on the left, paired with the Print Style matrix (`TemplateSelector.vue`) and 1–3 spot-ink Artwork Brief form (`DesignControls.vue`, drafting fast at `1K` with no upfront resolution clutter) on the right.
+   * **Step 2 — Preview (`1fr` / `360px`):** Full-height daylight garment stage (`ShirtCanvas.vue`) with `1×` / `1.75×` / `2.5×` zoom on the left, paired with `PreviewPanel.vue` for colorway inspection, spot-ink proof swatches, and `Separate Ink Layers & Refine` trigger.
+   * **Step 3 — Refine (`1fr` / `380px`):** Multi-layer `ShirtCanvas.vue` stage paired with `RefinementPanel.vue` for per-ink `Show`/`Hide` toggles, Nano Banana 3 exact-HEX ink recoloring, colorway swaps, placement sliders, ink blend/wrinkle finish, and **`Continue to Export & Upscale`**.
+   * **Step 4 — Export (`1fr` / `400px`):** Finalized composite garment preview + checkerboard Separation Plates & Solid-Black Film Positives proof grid on the left, paired with `ExportPanel.vue` for Nano Banana 3 `2K`/`4K` upscaling, 4-corner registration marks, print-shop spec ticket (`README-PRINT-SPEC.txt`), individual PNG downloads, and full ZIP export.
    * Collapses cleanly to a single column below `960px`.
 2. **High-Contrast Black/White Invert Selection:** Every active state (print style cell, segmented ink/resolution toggle, zoom preset, active button hover) snaps cleanly to `#0a0a0a` ground with `#ffffff` ink at `0px` border-radius (`150ms cubic-bezier(0.22, 1, 0.36, 1)`).
 3. **Daylight Loading Feedback:** Top `3px` sweeping black hairline progress bar + crisp bottom status tag—no dark blurred spinner overlay.

@@ -23,8 +23,6 @@ const emit = defineEmits([
   'enter-refine',
   'edit-brief',
   'regenerate',
-  'download-artwork',
-  'download-preview',
 ])
 
 const busy = computed(() => props.generating || props.separating)
@@ -101,34 +99,6 @@ const refineSubtext = computed(() => {
 
       <div v-if="errorMessage" class="error-box" role="alert">
         {{ errorMessage }}
-      </div>
-    </div>
-
-    <div class="panel-block">
-      <div class="block-head">
-        <h2>Quick Export</h2>
-        <span v-if="meta?.width" class="spec-meta tabular">
-          {{ meta.width }}×{{ meta.height }} RGBA
-        </span>
-      </div>
-
-      <div class="export-stack">
-        <button
-          type="button"
-          class="btn btn-secondary"
-          :disabled="!designPngBase64 || busy"
-          @click="emit('download-preview')"
-        >
-          Download Shirt Preview
-        </button>
-        <button
-          type="button"
-          class="btn btn-secondary"
-          :disabled="!designPngBase64 || busy"
-          @click="emit('download-artwork')"
-        >
-          Download Artwork PNG
-        </button>
       </div>
     </div>
 
