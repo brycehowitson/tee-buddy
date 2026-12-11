@@ -41,9 +41,10 @@
 ---
 
 ## Layout & Signature Moves
-1. **Two-Column Architectural Split (`App.vue`):**
-   * **Left (`1.15fr`, sticky):** Full-bleed daylight garment stage (`ShirtCompositor.vue`) with the 2000×2000 studio photo mockup, top color/zoom bar, square Garment Color Wall, placement sliders, and export strip.
-   * **Right (`0.85fr`):** Border-collapsed `1px` Print Style matrix (`TemplateSelector.vue`) and Artwork Brief spec form (`DesignControls.vue`).
-   * Collapses cleanly to a single column below `980px`.
+1. **Two-Step Studio Workflow (`App.vue`):**
+   * **Masthead Stepper:** Sharp `1px` segmented toggle (`1. Brief & Style` / `2. Refine & Export`). Automatically advances to Step 2 once artwork is generated.
+   * **Step 1 — Brief & Style (`360px` / `1fr`):** Compact sticky garment preview (`ShirtCanvas.vue`) + Garment Color Wall (`ColorWall.vue`) on the left, paired with the Print Style matrix (`TemplateSelector.vue`) and Artwork Brief form (`DesignControls.vue`) on the right.
+   * **Step 2 — Refine & Export (`1fr` / `360px`):** Full-height daylight garment stage (`ShirtCanvas.vue`) with `1×` / `1.75×` / `2.5×` zoom on the left, paired with a focused Refinement inspector (`RefinementPanel.vue`) for colorway swaps, artwork placement sliders, ink blend/wrinkle finish, and PNG exports.
+   * Collapses cleanly to a single column below `960px`.
 2. **High-Contrast Black/White Invert Selection:** Every active state (print style cell, segmented ink/resolution toggle, zoom preset, active button hover) snaps cleanly to `#0a0a0a` ground with `#ffffff` ink at `0px` border-radius (`150ms cubic-bezier(0.22, 1, 0.36, 1)`).
 3. **Daylight Loading Feedback:** Top `3px` sweeping black hairline progress bar + crisp bottom status tag—no dark blurred spinner overlay.
