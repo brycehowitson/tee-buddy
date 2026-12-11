@@ -24,7 +24,6 @@ const hasDisplacement = ref(false)
 const wrinkleWarp = ref(true)
 
 const mockupLayers = {
-  background: null,
   mask: null,
   shadows: null,
   highlights: null,
@@ -96,15 +95,13 @@ function createAlphaMaskCanvas(img, w, h) {
 }
 
 async function detectPsdMockupLayers() {
-  const [background, rawMask, shadows, highlights, displacement] = await Promise.all([
-    loadOptionalImage('/images/shirt-background.png'),
+  const [rawMask, shadows, highlights, displacement] = await Promise.all([
     loadOptionalImage('/images/shirt-white.png'),
     loadOptionalImage('/images/shirt-shadows.png'),
     loadOptionalImage('/images/shirt-highlights.png'),
     loadOptionalImage('/images/displacement.png'),
   ])
 
-  mockupLayers.background = background
   mockupLayers.shadows = shadows
   mockupLayers.highlights = highlights
   mockupLayers.displacement = displacement
@@ -198,12 +195,8 @@ function drawPrintGuide(ctx, cx, cy, boxSize, lightShirt) {
 }
 
 function renderPsdMockup(ctx, w, h, color) {
-  if (mockupLayers.background) {
-    ctx.drawImage(mockupLayers.background, 0, 0, w, h)
-  } else {
-    ctx.fillStyle = '#ecebe7'
-    ctx.fillRect(0, 0, w, h)
-  }
+  ctx.fillStyle = '#ecebe7'
+  ctx.fillRect(0, 0, w, h)
 
   const shirtLayer = document.createElement('canvas')
   shirtLayer.width = w
@@ -470,14 +463,6 @@ onMounted(detectPsdMockupLayers)
         <div class="sliders-grid tabular">
           <label class="slider-control">
             <span class="slider-label">
-              <span>Zoom</span>
-              <span>{{ previewZoom.toFixed(2) }}×</span>
-            </span>
-            <input v-model.number="previewZoom" type="range" min="1" max="2.75" step="0.05" />
-          </label>
-
-          <label class="slider-control">
-            <span class="slider-label">
               <span>Artwork Scale</span>
               <span>{{ designScale }}%</span>
             </span>
@@ -739,13 +724,13 @@ onMounted(detectPsdMockupLayers)
 
 .sliders-grid {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 14px;
 }
 
 @media (max-width: 680px) {
   .sliders-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns: 1fr;
   }
 }
 
