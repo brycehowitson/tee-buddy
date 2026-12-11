@@ -33,3 +33,21 @@ export async function generateDesign(payload) {
   })
   return handleJson(res)
 }
+
+export async function separateLayers(payload) {
+  const res = await fetch('/api/separate-layers', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  })
+  return handleJson(res)
+}
+
+export async function recolorLayer(payload) {
+  const res = await fetch('/api/recolor-layer', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  })
+  return handleJson(res)
+}

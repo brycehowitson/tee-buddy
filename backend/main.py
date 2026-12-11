@@ -12,7 +12,11 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from tee_agent.config import get_settings
-from tee_agent.image_service import generate_rgba_design
+from tee_agent.image_service import (
+    generate_rgba_design,
+    recolor_ink_layer,
+    separate_ink_layers,
+)
 from tee_agent.templates import SHIRT_COLORS, list_templates
 from tee_agent.validator import PromptDecision, evaluate_design_prompt
 
@@ -39,8 +43,8 @@ class DesignRequest(BaseModel):
     image_size: str = Field(default="", description="Optional output resolution: 1K, 2K, or 4K.")
     shirt_color_name: str = Field(default="", description="Target garment color name (for negative-space contrast).")
     shirt_color_hex: str = Field(default="", description="Target garment color hex (e.g., #18181b).")
-    max_ink_colors: int = Field(default=0, ge=0, le=3, description="0 for full color, or 1-3 for spot ink color limit.")
-    ink_colors: list[str] = Field(default_factory=list, description="Selected spot ink hex colors when limiting inks.")
+    max_ink_colors: int = Field(default=2, ge=1, le=3, description="Number of spot ink colors (1, 2, or 3).")
+    ink_colors: list[str] = Field(default_factory=list, description="Selected spot ink hex colors.")
 
 
 class GenerateResponse(BaseModel):
@@ -52,6 +56,56 @@ class GenerateResponse(BaseModel):
     native_rgba_used: Optional[bool] = None
     model_used: Optional[str] = None
     prompt_used: Optional[str] = None
+    interaction_id: Optional[str] = None
+    ink_colors: list[str] = Field(default_factory=list)
+
+
+class SeparateLayersRequest(BaseModel):
+    design_png_base64: str = Field(..., description="Base64-encoded transparent RGBA PNG artwork.")
+    ink_colors: list[str] = Field(..., min_length=1, max_length=3, description="1–3 spot ink hex colors.")
+    interaction_id: Optional[str] = Field(default=None, description="Optional NB3 interaction ID from initial generation.")
+    image_size: str = Field(default="", description="Optional target resolution: 1K, 2K, or 4K.")
+
+
+class InkLayerPayload(BaseModel):
+    index: int
+    label: str
+    hex: str
+    png_base64: str
+    interaction_id: Optional[str] = None
+    source: str
+
+
+class SeparateLayersResponse(BaseModel):
+    layers: list[InkLayerPayload]
+    method: str
+    model_used: str
+    note: Optional[str] = None
+
+
+class RecolorLayerRequest(BaseModel):
+    layer_png_base64: str = Field(..., description="Base64-encoded isolated transparent ink layer PNG.")
+    from_hex: str = Field(..., description="Current ink hex color.")
+    to_hex: str = Field(..., description="Target ink hex color.")
+    layer_label: str = Field(default="Ink 1", description="Display label for the ink layer.")
+    shirt_color_name: str = Field(default="", description="Active garment color name.")
+    shirt_color_hex: str = Field(default="", description="Active garment color hex.")
+    image_size: str = Field(default="", description="Optional output resolution: 1K, 2K, or 4K.")
+    previous_interaction_id: Optional[str] = Field(
+        default=None,
+        description="Optional interaction ID for stateful single-plate NB3 recoloring.",
+    )
+
+
+class RecolorLayerResponse(BaseModel):
+    layer_png_base64: str
+    hex: str
+    width: int
+    height: int
+    native_rgba_used: bool
+    model_used: str
+    interaction_id: Optional[str] = None
+    prompt_used: str
 
 
 @app.get("/health")
@@ -134,7 +188,41 @@ def generate_design(req: DesignRequest) -> GenerateResponse:
         native_rgba_used=image_result["native_rgba_used"],
         model_used=image_result["model_used"],
         prompt_used=image_result["prompt_used"],
+        interaction_id=image_result.get("interaction_id"),
+        ink_colors=image_result.get("ink_colors", []),
     )
+
+
+@app.post("/api/separate-layers", response_model=SeparateLayersResponse)
+def separate_layers(req: SeparateLayersRequest) -> SeparateLayersResponse:
+    try:
+        result = separate_ink_layers(
+            design_png_base64=req.design_png_base64,
+            ink_colors=req.ink_colors,
+            interaction_id=req.interaction_id,
+            image_size=req.image_size,
+        )
+        return SeparateLayersResponse(**result)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Layer separation failed: {exc}") from exc
+
+
+@app.post("/api/recolor-layer", response_model=RecolorLayerResponse)
+def recolor_layer(req: RecolorLayerRequest) -> RecolorLayerResponse:
+    try:
+        result = recolor_ink_layer(
+            layer_png_base64=req.layer_png_base64,
+            from_hex=req.from_hex,
+            to_hex=req.to_hex,
+            layer_label=req.layer_label,
+            shirt_color_name=req.shirt_color_name,
+            shirt_color_hex=req.shirt_color_hex,
+            image_size=req.image_size,
+            previous_interaction_id=req.previous_interaction_id,
+        )
+        return RecolorLayerResponse(**result)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Layer recolor failed: {exc}") from exc
 
 
 # Serve built Vue 3 SPA when deployed in production (Docker / Cloud Run)

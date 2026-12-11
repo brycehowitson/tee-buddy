@@ -1,17 +1,56 @@
-"""Stateless RGBA t-shirt design image generation via Vertex AI Model Garden."""
+"""Stateless RGBA t-shirt design generation, NB3 layer separation, and exact-HEX recolor."""
 
 from __future__ import annotations
 
 import base64
+import itertools
+import logging
 from collections import deque
 from io import BytesIO
+from typing import Any
 
 from google import genai
 from google.genai import types
-from PIL import Image
+from PIL import Image, ImageChops
 
 from .config import get_settings
 from .templates import DesignTemplate, get_template
+
+logger = logging.getLogger(__name__)
+
+_DEFAULT_INK_COLORS = ("#F7F7F5", "#C81E1E", "#E8B923")
+_ALLOWED_IMAGE_SIZES = {"1K", "2K", "4K"}
+
+
+def _normalize_hex(hex_color: str) -> str:
+    cleaned = (hex_color or "").strip().lstrip("#").upper()
+    if len(cleaned) == 3 and all(c in "0123456789ABCDEF" for c in cleaned):
+        cleaned = "".join(c * 2 for c in cleaned)
+    if len(cleaned) != 6 or not all(c in "0123456789ABCDEF" for c in cleaned):
+        return "#FFFFFF"
+    return f"#{cleaned}"
+
+
+def _hex_to_rgb(hex_color: str) -> tuple[int, int, int]:
+    cleaned = _normalize_hex(hex_color).lstrip("#")
+    return int(cleaned[0:2], 16), int(cleaned[2:4], 16), int(cleaned[4:6], 16)
+
+
+def _resolve_ink_colors(max_ink_colors: int, ink_colors: list[str] | None = None) -> list[str]:
+    """Clamp requested ink count to 1..3 and return exact normalized HEX spot colors."""
+    count = max(1, min(3, int(max_ink_colors or 2)))
+    resolved: list[str] = []
+    for raw in ink_colors or []:
+        if raw and raw.strip():
+            resolved.append(_normalize_hex(raw))
+    for fallback in _DEFAULT_INK_COLORS:
+        if len(resolved) >= count:
+            break
+        if fallback not in resolved:
+            resolved.append(fallback)
+    while len(resolved) < count:
+        resolved.append(_DEFAULT_INK_COLORS[len(resolved) % len(_DEFAULT_INK_COLORS)])
+    return resolved[:count]
 
 
 def build_image_prompt(
@@ -22,12 +61,17 @@ def build_image_prompt(
     native_rgba: bool = False,
     shirt_color_name: str = "",
     shirt_color_hex: str = "",
-    max_ink_colors: int = 0,
+    max_ink_colors: int = 2,
     ink_colors: list[str] | None = None,
 ) -> str:
-    """Compose a focused print-ready t-shirt graphic prompt."""
+    """Compose a focused print-ready t-shirt graphic prompt using 1–3 flat spot inks."""
+    clean_inks = _resolve_ink_colors(max_ink_colors, ink_colors)
+    ink_count = len(clean_inks)
+    noun = "color" if ink_count == 1 else "colors"
+    ink_list = ", ".join(clean_inks)
+
     parts = [
-        "Create a single centered t-shirt graphic artwork ready for apparel printing.",
+        "Create a single centered t-shirt graphic artwork ready for screen printing.",
         f"Visual subject: {topic.strip()}.",
         f"Art style: {template.style_prompt}.",
     ]
@@ -40,28 +84,23 @@ def build_image_prompt(
         parts.append("Do not include any text or lettering in the graphic.")
 
     if shirt_color_name or shirt_color_hex:
-        shirt_desc = f"{shirt_color_name} ({shirt_color_hex})" if (shirt_color_name and shirt_color_hex) else (shirt_color_name or shirt_color_hex)
+        shirt_desc = (
+            f"{shirt_color_name} ({shirt_color_hex})"
+            if (shirt_color_name and shirt_color_hex)
+            else (shirt_color_name or shirt_color_hex)
+        )
         parts.append(
             f"Target garment color: {shirt_desc}. Design for strong contrast against this shirt color, "
             "and leave interior cutouts and background areas completely transparent so the shirt fabric "
             "itself acts as negative space and part of the composition."
         )
 
-    if max_ink_colors in (1, 2, 3):
-        clean_inks = [c.strip() for c in (ink_colors or []) if c and c.strip()][:max_ink_colors]
-        noun = "color" if max_ink_colors == 1 else "colors"
-        if clean_inks:
-            ink_list = ", ".join(clean_inks)
-            parts.append(
-                f"Screen-print ink limit: Strictly use ONLY {max_ink_colors} flat spot ink {noun}: {ink_list}. "
-                "Do not introduce extra colors or smooth photographic gradients—use crisp vector shapes, "
-                "bold linework, or halftone dots, letting the transparent negative space (shirt fabric) act as an extra color."
-            )
-        else:
-            parts.append(
-                f"Screen-print ink limit: Strictly limit the artwork to at most {max_ink_colors} flat spot ink {noun} "
-                "that contrast cleanly against the shirt fabric. Avoid gradients and use transparent negative space as an extra color."
-            )
+    parts.append(
+        f"Screen-print ink limit: Strictly use ONLY {ink_count} flat spot ink {noun}: {ink_list}. "
+        "Keep each spot ink color cleanly separated in distinct flat graphic regions, bold linework, "
+        "or crisp halftone dots with zero photographic gradients or extra intermediate colors, "
+        "letting the transparent negative space (shirt fabric) act as an extra color."
+    )
 
     if art_direction_notes.strip():
         parts.append(f"Additional art direction: {art_direction_notes.strip()}.")
@@ -167,9 +206,6 @@ def ensure_rgba_png(raw_image_bytes: bytes) -> tuple[bytes, int, int, bool]:
     return out.getvalue(), img.width, img.height, native_alpha
 
 
-_ALLOWED_IMAGE_SIZES = {"1K", "2K", "4K"}
-
-
 def _build_image_client(use_v1beta: bool) -> genai.Client:
     settings = get_settings()
     http_opts = {"api_version": "v1beta"} if use_v1beta else None
@@ -187,6 +223,73 @@ def _build_image_client(use_v1beta: bool) -> genai.Client:
     )
 
 
+def _decode_image_payload(data: Any) -> bytes | None:
+    if isinstance(data, bytes):
+        return data
+    if isinstance(data, str) and data.strip():
+        return base64.b64decode(data)
+    return None
+
+
+def _read_attr(obj: Any, name: str, default: Any = None) -> Any:
+    if isinstance(obj, dict):
+        return obj.get(name, default)
+    return getattr(obj, name, default)
+
+
+def _extract_image_from_block(block: Any) -> bytes | None:
+    if block is None:
+        return None
+    direct_bytes = _read_attr(block, "image_bytes")
+    if direct_bytes is not None:
+        decoded = _decode_image_payload(direct_bytes)
+        if decoded:
+            return decoded
+
+    inline = _read_attr(block, "inline_data")
+    if inline is not None:
+        decoded = _decode_image_payload(_read_attr(inline, "data"))
+        if decoded:
+            return decoded
+
+    block_type = _read_attr(block, "type")
+    if block_type == "image" or (block_type is None and _read_attr(block, "data") is not None):
+        decoded = _decode_image_payload(_read_attr(block, "data"))
+        if decoded:
+            return decoded
+    return None
+
+
+def _extract_images_from_interaction(result: Any) -> list[bytes]:
+    """Extract all image payloads from an Interactions API response object cleanly."""
+    collected: list[bytes] = []
+    seen: set[bytes] = set()
+
+    def _add(blob: bytes | None) -> None:
+        if blob and blob not in seen:
+            seen.add(blob)
+            collected.append(blob)
+
+    for block in _read_attr(result, "outputs") or []:
+        _add(_extract_image_from_block(block))
+
+    for step in _read_attr(result, "steps") or []:
+        step_img = _read_attr(step, "output_image")
+        if step_img is not None:
+            _add(_decode_image_payload(_read_attr(step_img, "data")))
+            _add(_decode_image_payload(_read_attr(step_img, "image_bytes")))
+        for item in _read_attr(step, "content") or []:
+            _add(_extract_image_from_block(item))
+
+    if not collected:
+        single = _read_attr(result, "output_image")
+        if single is not None:
+            _add(_decode_image_payload(_read_attr(single, "data")))
+            _add(_decode_image_payload(_read_attr(single, "image_bytes")))
+
+    return collected
+
+
 def generate_rgba_design(
     template_id: str,
     topic: str,
@@ -195,7 +298,7 @@ def generate_rgba_design(
     image_size: str = "",
     shirt_color_name: str = "",
     shirt_color_hex: str = "",
-    max_ink_colors: int = 0,
+    max_ink_colors: int = 2,
     ink_colors: list[str] | None = None,
 ) -> dict:
     """Call Nano Banana 3 (v1beta Interactions API with native RGBA) or fallback Gemini Image model."""
@@ -208,6 +311,7 @@ def generate_rgba_design(
     if chosen_size not in _ALLOWED_IMAGE_SIZES:
         chosen_size = "1K"
 
+    clean_inks = _resolve_ink_colors(max_ink_colors, ink_colors)
     use_interactions_rgba = (
         settings.image_native_rgba and "nano-banana-3" in settings.image_model_id
     )
@@ -220,11 +324,12 @@ def generate_rgba_design(
         native_rgba=settings.image_native_rgba,
         shirt_color_name=shirt_color_name,
         shirt_color_hex=shirt_color_hex,
-        max_ink_colors=max_ink_colors,
-        ink_colors=ink_colors,
+        max_ink_colors=len(clean_inks),
+        ink_colors=clean_inks,
     )
 
     raw_bytes: bytes | None = None
+    interaction_id: str | None = None
 
     if use_interactions_rgba:
         client = _build_image_client(use_v1beta=True)
@@ -239,13 +344,10 @@ def generate_rgba_design(
                 "image_size": chosen_size,
             },
         )
-        asset = getattr(result, "output_image", None)
-        if asset and getattr(asset, "data", None):
-            raw_bytes = (
-                base64.b64decode(asset.data)
-                if isinstance(asset.data, str)
-                else asset.data
-            )
+        interaction_id = getattr(result, "id", None)
+        extracted = _extract_images_from_interaction(result)
+        if extracted:
+            raw_bytes = extracted[0]
     else:
         client = _build_image_client(use_v1beta=False)
         response = client.models.generate_content(
@@ -278,4 +380,361 @@ def generate_rgba_design(
         "model_used": settings.image_model_id,
         "image_size": chosen_size,
         "prompt_used": prompt,
+        "interaction_id": interaction_id,
+        "ink_colors": clean_inks,
+    }
+
+
+def separate_inks_by_color(raw_png_bytes: bytes, ink_colors: list[str]) -> list[tuple[str, bytes]]:
+    """Fast C-accelerated Pillow fallback: split an RGBA graphic into 1–3 spot ink PNG layers."""
+    clean_inks = [_normalize_hex(c) for c in ink_colors][:3]
+    if not clean_inks:
+        clean_inks = [_DEFAULT_INK_COLORS[0]]
+
+    rgba = Image.open(BytesIO(raw_png_bytes)).convert("RGBA")
+    rgb = rgba.convert("RGB")
+    alpha = rgba.getchannel("A")
+
+    first_rgb = _hex_to_rgb(clean_inks[0])
+    palette_data: list[int] = []
+    for hex_c in clean_inks:
+        palette_data.extend(_hex_to_rgb(hex_c))
+    # Fill remaining entries with first ink RGB so unused palette slots never create a phantom black target.
+    remaining_slots = 256 - len(clean_inks)
+    for _ in range(remaining_slots):
+        palette_data.extend(first_rgb)
+
+    palette_img = Image.new("P", (1, 1))
+    palette_img.putpalette(palette_data)
+    indexed = rgb.quantize(palette=palette_img, dither=Image.Dither.NONE)
+
+    ink_count = len(clean_inks)
+    results: list[tuple[str, bytes]] = []
+    for idx, hex_c in enumerate(clean_inks):
+        if idx == 0:
+            mask = indexed.point(lambda p, n=ink_count: 255 if (p == 0 or p >= n) else 0, mode="L")
+        else:
+            mask = indexed.point(lambda p, target=idx: 255 if p == target else 0, mode="L")
+        layer_alpha = ImageChops.darker(alpha, mask)
+        layer_img = rgba.copy()
+        layer_img.putalpha(layer_alpha)
+        buf = BytesIO()
+        layer_img.save(buf, format="PNG")
+        results.append((hex_c, buf.getvalue()))
+
+    return results
+
+
+def _alpha_weighted_avg_rgb(img: Image.Image) -> tuple[float, float, float]:
+    small = img.convert("RGBA").resize((64, 64), Image.Resampling.BILINEAR)
+    r_sum = g_sum = b_sum = w_sum = 0.0
+    for r, g, b, a in small.getdata():
+        if a > 20:
+            w = float(a)
+            r_sum += r * w
+            g_sum += g * w
+            b_sum += b * w
+            w_sum += w
+    if w_sum <= 0:
+        return (128.0, 128.0, 128.0)
+    return (r_sum / w_sum, g_sum / w_sum, b_sum / w_sum)
+
+
+def _match_layers_to_inks(
+    layer_images: list[Image.Image],
+    ink_colors: list[str],
+) -> list[tuple[str, Image.Image]]:
+    """Filter out empty plates and match returned RGBA layers to target ink HEX colors."""
+    non_empty: list[Image.Image] = []
+    for img in layer_images:
+        rgba = img.convert("RGBA")
+        _, max_alpha = rgba.getchannel("A").getextrema()
+        if max_alpha >= 10:
+            non_empty.append(rgba)
+
+    candidates = non_empty[:6]
+    n_inks = len(ink_colors)
+    if len(candidates) < n_inks:
+        raise ValueError(f"Expected at least {n_inks} non-empty layers, got {len(candidates)}")
+
+    layer_avgs = [_alpha_weighted_avg_rgb(img) for img in candidates]
+    target_rgbs = [_hex_to_rgb(c) for c in ink_colors]
+
+    best_perm: tuple[int, ...] | None = None
+    best_cost = float("inf")
+    for perm in itertools.permutations(range(len(candidates)), n_inks):
+        cost = 0.0
+        for ink_idx, layer_idx in enumerate(perm):
+            ar, ag, ab = layer_avgs[layer_idx]
+            tr, tg, tb = target_rgbs[ink_idx]
+            cost += (ar - tr) ** 2 + (ag - tg) ** 2 + (ab - tb) ** 2
+        if cost < best_cost:
+            best_cost = cost
+            best_perm = perm
+
+    assert best_perm is not None
+    return [(ink_colors[i], candidates[best_perm[i]]) for i in range(n_inks)]
+
+
+def separate_ink_layers(
+    design_png_base64: str,
+    ink_colors: list[str],
+    interaction_id: str | None = None,
+    image_size: str = "",
+) -> dict:
+    """Separate a generated graphic into 1–3 registered transparent ink layers via NB3 or Pillow fallback."""
+    clean_inks = _resolve_ink_colors(len(ink_colors), ink_colors)
+    settings = get_settings()
+
+    if len(clean_inks) == 1:
+        return {
+            "layers": [
+                {
+                    "index": 0,
+                    "label": "Ink 1",
+                    "hex": clean_inks[0],
+                    "png_base64": design_png_base64,
+                    "interaction_id": interaction_id,
+                    "source": "single_ink",
+                }
+            ],
+            "method": "single_ink",
+            "model_used": settings.image_model_id,
+            "note": None,
+        }
+
+    raw_png_bytes = base64.b64decode(design_png_base64)
+    base_img = Image.open(BytesIO(raw_png_bytes)).convert("RGBA")
+    base_w, base_h = base_img.size
+
+    chosen_size = (image_size or settings.image_size or "1K").upper()
+    if chosen_size not in _ALLOWED_IMAGE_SIZES:
+        chosen_size = "1K"
+
+    ink_spec = ", ".join(f"Layer {i + 1}: {hx}" for i, hx in enumerate(clean_inks))
+    decompose_prompt = (
+        f"Decompose this screen-print t-shirt graphic into {len(clean_inks)} separate full-canvas "
+        f"registered transparent RGBA layers—one isolated plate for each spot ink color ({ink_spec}). "
+        "Keep every element at its exact original coordinates, size, and alignment. "
+        "Each output layer must contain only that single spot ink color with a fully transparent background "
+        "(alpha = 0 everywhere else) and zero overlap or added elements."
+    )
+
+    nb3_layers_returned = 0
+    note: str | None = None
+
+    if "nano-banana-3" in settings.image_model_id:
+        client = _build_image_client(use_v1beta=True)
+        response_format = {
+            "type": "image",
+            "background": "transparent",
+            "mime_type": "image/png",
+            "aspect_ratio": "1:1",
+            "image_size": chosen_size,
+        }
+        result = None
+        if interaction_id:
+            try:
+                result = client.interactions.create(
+                    model=settings.image_model_id,
+                    previous_interaction_id=interaction_id,
+                    input=decompose_prompt,
+                    response_format=response_format,
+                )
+            except Exception as exc:
+                logger.warning("NB3 previous_interaction_id decomposition retry with image payload: %s", exc)
+                result = None
+
+        if result is None:
+            try:
+                result = client.interactions.create(
+                    model=settings.image_model_id,
+                    input=[
+                        {
+                            "type": "image",
+                            "mime_type": "image/png",
+                            "data": design_png_base64,
+                        },
+                        {
+                            "type": "text",
+                            "text": decompose_prompt,
+                        },
+                    ],
+                    response_format=response_format,
+                )
+            except Exception as exc:
+                logger.warning("NB3 layer decomposition failed; using Pillow spot separation: %s", exc)
+                result = None
+
+        if result is not None:
+            extracted_blobs = _extract_images_from_interaction(result)
+            parsed_images: list[Image.Image] = []
+            for blob in extracted_blobs:
+                try:
+                    png_bytes, w, h, _ = ensure_rgba_png(blob)
+                    layer_img = Image.open(BytesIO(png_bytes)).convert("RGBA")
+                    if (w, h) != (base_w, base_h):
+                        layer_img = layer_img.resize((base_w, base_h), Image.Resampling.LANCZOS)
+                    _, max_a = layer_img.getchannel("A").getextrema()
+                    if max_a >= 10:
+                        parsed_images.append(layer_img)
+                except Exception as exc:
+                    logger.warning("Skipping unreadable NB3 layer payload: %s", exc)
+
+            nb3_layers_returned = len(parsed_images)
+            if nb3_layers_returned >= len(clean_inks):
+                matched = _match_layers_to_inks(parsed_images, clean_inks)
+                layers_out = []
+                for idx, (hex_c, layer_img) in enumerate(matched):
+                    buf = BytesIO()
+                    layer_img.save(buf, format="PNG")
+                    layers_out.append(
+                        {
+                            "index": idx,
+                            "label": f"Ink {idx + 1}",
+                            "hex": hex_c,
+                            "png_base64": base64.b64encode(buf.getvalue()).decode("ascii"),
+                            "interaction_id": None,
+                            "source": "nb3_layer_decomposition",
+                        }
+                    )
+                return {
+                    "layers": layers_out,
+                    "method": "nb3_layer_decomposition",
+                    "model_used": settings.image_model_id,
+                    "note": None,
+                }
+
+        note = (
+            f"NB3 returned {nb3_layers_returned} separate layer(s); completed {len(clean_inks)}-ink spot separation."
+            if nb3_layers_returned > 0
+            else f"Completed {len(clean_inks)}-ink spot separation for per-ink preview & recolor."
+        )
+
+    fallback_pairs = separate_inks_by_color(raw_png_bytes, clean_inks)
+    layers_out = []
+    for idx, (hex_c, png_bytes) in enumerate(fallback_pairs):
+        layers_out.append(
+            {
+                "index": idx,
+                "label": f"Ink {idx + 1}",
+                "hex": hex_c,
+                "png_base64": base64.b64encode(png_bytes).decode("ascii"),
+                "interaction_id": None,
+                "source": "color_separation_fallback",
+            }
+        )
+
+    return {
+        "layers": layers_out,
+        "method": "color_separation_fallback",
+        "model_used": settings.image_model_id,
+        "note": note,
+    }
+
+
+def recolor_ink_layer(
+    layer_png_base64: str,
+    from_hex: str,
+    to_hex: str,
+    layer_label: str = "Ink 1",
+    shirt_color_name: str = "",
+    shirt_color_hex: str = "",
+    image_size: str = "",
+    previous_interaction_id: str | None = None,
+) -> dict:
+    """Recolor a single isolated transparent ink plate to an exact HEX via Nano Banana 3."""
+    settings = get_settings()
+    from_norm = _normalize_hex(from_hex)
+    to_norm = _normalize_hex(to_hex)
+
+    src_bytes = base64.b64decode(layer_png_base64)
+    src_img = Image.open(BytesIO(src_bytes)).convert("RGBA")
+    src_w, src_h = src_img.size
+
+    chosen_size = (image_size or settings.image_size or "1K").upper()
+    if chosen_size not in _ALLOWED_IMAGE_SIZES:
+        chosen_size = "1K"
+
+    shirt_note = ""
+    if shirt_color_name or shirt_color_hex:
+        shirt_desc = (
+            f"{shirt_color_name} ({shirt_color_hex})"
+            if (shirt_color_name and shirt_color_hex)
+            else (shirt_color_name or shirt_color_hex)
+        )
+        shirt_note = f"The graphic will print onto a {shirt_desc} shirt, so keep ink coverage crisp and opaque. "
+
+    recolor_prompt = (
+        f"Recolor all ink pixels in this isolated transparent screen-print layer ({layer_label}) "
+        f"from {from_norm} to the exact flat spot color HEX {to_norm}. "
+        f"{shirt_note}"
+        "Preserve the exact silhouette, coordinates, scale, linework, halftone dots, and completely "
+        "transparent RGBA background (alpha = 0 outside the ink) with zero spatial drift or extra elements."
+    )
+
+    client = _build_image_client(use_v1beta=True)
+    response_format = {
+        "type": "image",
+        "background": "transparent",
+        "mime_type": "image/png",
+        "aspect_ratio": "1:1",
+        "image_size": chosen_size,
+    }
+
+    result = None
+    if previous_interaction_id:
+        try:
+            result = client.interactions.create(
+                model=settings.image_model_id,
+                previous_interaction_id=previous_interaction_id,
+                input=recolor_prompt,
+                response_format=response_format,
+            )
+        except Exception as exc:
+            logger.warning("NB3 previous_interaction_id recolor fallback to image input: %s", exc)
+            result = None
+
+    if result is None:
+        result = client.interactions.create(
+            model=settings.image_model_id,
+            input=[
+                {
+                    "type": "image",
+                    "mime_type": "image/png",
+                    "data": layer_png_base64,
+                },
+                {
+                    "type": "text",
+                    "text": recolor_prompt,
+                },
+            ],
+            response_format=response_format,
+        )
+
+    extracted = _extract_images_from_interaction(result)
+    if not extracted:
+        raise RuntimeError(
+            f"Model '{settings.image_model_id}' did not return recolored image bytes."
+        )
+
+    png_bytes, out_w, out_h, native_alpha = ensure_rgba_png(extracted[0])
+    if (out_w, out_h) != (src_w, src_h):
+        resized = Image.open(BytesIO(png_bytes)).convert("RGBA").resize(
+            (src_w, src_h), Image.Resampling.LANCZOS
+        )
+        buf = BytesIO()
+        resized.save(buf, format="PNG")
+        png_bytes = buf.getvalue()
+        out_w, out_h = src_w, src_h
+
+    return {
+        "layer_png_base64": base64.b64encode(png_bytes).decode("ascii"),
+        "hex": to_norm,
+        "width": out_w,
+        "height": out_h,
+        "native_rgba_used": native_alpha,
+        "model_used": settings.image_model_id,
+        "interaction_id": getattr(result, "id", None),
+        "prompt_used": recolor_prompt,
     }

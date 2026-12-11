@@ -6,7 +6,7 @@ const props = defineProps({
   shirtText: { type: String, required: true },
   artNotes: { type: String, required: true },
   imageSize: { type: String, default: '1K' },
-  maxInkColors: { type: Number, default: 0 },
+  maxInkColors: { type: Number, default: 2 },
   inkColors: { type: Array, default: () => ['#f7f7f5', '#c81e1e', '#e8b923'] },
   shirtColor: { type: Object, default: () => ({ name: 'Black', hex: '#161616' }) },
   validating: { type: Boolean, default: false },
@@ -97,7 +97,6 @@ function updateInkColor(index, hex) {
         <div class="segmented-bar">
           <button
             v-for="opt in [
-              { label: 'Full Color', value: 0 },
               { label: '1 Ink', value: 1 },
               { label: '2 Inks', value: 2 },
               { label: '3 Inks', value: 3 },
@@ -118,21 +117,19 @@ function updateInkColor(index, hex) {
             <span>Ground: <strong>{{ shirtColor.name }}</strong></span>
           </span>
 
-          <template v-if="maxInkColors > 0">
-            <label
-              v-for="idx in maxInkColors"
-              :key="idx"
-              class="ink-chip"
-              :title="`Select Ink ${idx}`"
-            >
-              <input
-                type="color"
-                :value="inkColors[idx - 1] || '#ffffff'"
-                @input="updateInkColor(idx - 1, $event.target.value)"
-              />
-              <span>Ink {{ idx }}</span>
-            </label>
-          </template>
+          <label
+            v-for="idx in maxInkColors"
+            :key="idx"
+            class="ink-chip tabular"
+            :title="`Select Ink ${idx} (${(inkColors[idx - 1] || '#ffffff').toUpperCase()})`"
+          >
+            <input
+              type="color"
+              :value="inkColors[idx - 1] || '#ffffff'"
+              @input="updateInkColor(idx - 1, $event.target.value)"
+            />
+            <span>Ink {{ idx }} · {{ (inkColors[idx - 1] || '#ffffff').toUpperCase() }}</span>
+          </label>
         </div>
       </div>
 

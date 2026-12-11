@@ -82,6 +82,7 @@ import { computed, onMounted, ref, watch } from 'vue'
 const props = defineProps({
   activeColor: { type: Object, required: true },
   designPngBase64: { type: String, default: '' },
+  layers: { type: Array, default: () => [] },
   designScale: { type: Number, default: 72 },
   designOffsetX: { type: Number, default: 0 },
   designOffsetY: { type: Number, default: 0 },
@@ -89,14 +90,16 @@ const props = defineProps({
   wrinkleWarp: { type: Boolean, default: true },
   previewZoom: { type: Number, default: 1 },
   generating: { type: Boolean, default: false },
+  statusMessage: { type: String, default: '' },
   compact: { type: Boolean, default: false },
 })
 
 const emit = defineEmits(['layers-ready'])
 
 const canvasRef = ref(null)
-let layers = null
+let mockupLayers = null
 let loadedDesignImg = null
+const decodedLayerCache = new Map()
 
 const canvasZoomStyle = computed(() => ({
   transform: `scale(${props.previewZoom})`,
@@ -119,7 +122,7 @@ function createDisplacedArtworkCanvas(designImg, drawX, drawY, targetW, targetH,
   const artCtx = artCanvas.getContext('2d')
   artCtx.drawImage(designImg, drawX, drawY, targetW, targetH)
 
-  if (!layers?.displacement || !props.wrinkleWarp) {
+  if (!mockupLayers?.displacement || !props.wrinkleWarp) {
     return artCanvas
   }
 
@@ -127,7 +130,7 @@ function createDisplacedArtworkCanvas(designImg, drawX, drawY, targetW, targetH,
   dispCanvas.width = w
   dispCanvas.height = h
   const dispCtx = dispCanvas.getContext('2d')
-  dispCtx.drawImage(layers.displacement, 0, 0, w, h)
+  dispCtx.drawImage(mockupLayers.displacement, 0, 0, w, h)
 
   const minX = Math.max(0, Math.floor(drawX - 16))
   const minY = Math.max(0, Math.floor(drawY - 16))
@@ -173,6 +176,30 @@ function drawPrintGuide(ctx, cx, cy, boxSize, lightShirt) {
   ctx.restore()
 }
 
+function getActiveArtworkSource() {
+  if (props.layers.length > 0) {
+    const visibleImgs = props.layers
+      .filter((layer) => layer.visible !== false && layer.png_base64)
+      .map((layer) => decodedLayerCache.get(layer.png_base64))
+      .filter(Boolean)
+
+    if (!visibleImgs.length) return null
+
+    const cw = visibleImgs[0].naturalWidth || visibleImgs[0].width || 1024
+    const ch = visibleImgs[0].naturalHeight || visibleImgs[0].height || 1024
+    const composite = document.createElement('canvas')
+    composite.width = cw
+    composite.height = ch
+    const cCtx = composite.getContext('2d')
+    for (const img of visibleImgs) {
+      cCtx.drawImage(img, 0, 0, cw, ch)
+    }
+    return composite
+  }
+
+  return loadedDesignImg
+}
+
 function renderPsdMockup(ctx, w, h, color) {
   ctx.fillStyle = '#ecebe7'
   ctx.fillRect(0, 0, w, h)
@@ -181,7 +208,7 @@ function renderPsdMockup(ctx, w, h, color) {
   shirtLayer.width = w
   shirtLayer.height = h
   const sCtx = shirtLayer.getContext('2d')
-  sCtx.drawImage(layers.mask, 0, 0, w, h)
+  sCtx.drawImage(mockupLayers.mask, 0, 0, w, h)
   sCtx.globalCompositeOperation = 'source-in'
   sCtx.fillStyle = color.hex
   sCtx.fillRect(0, 0, w, h)
@@ -190,15 +217,17 @@ function renderPsdMockup(ctx, w, h, color) {
   const printCenterX = w * 0.5 + props.designOffsetX
   const printCenterY = h * 0.44 + props.designOffsetY
 
-  if (loadedDesignImg) {
+  const artSource = getActiveArtworkSource()
+  if (artSource) {
     const targetW = printZoneWidth * (props.designScale / 100)
-    const aspect = loadedDesignImg.naturalHeight / (loadedDesignImg.naturalWidth || 1)
-    const targetH = targetW * aspect
+    const srcW = artSource.naturalWidth || artSource.width || 1
+    const srcH = artSource.naturalHeight || artSource.height || srcW
+    const targetH = targetW * (srcH / srcW)
     const drawX = printCenterX - targetW / 2
     const drawY = printCenterY - targetH / 2
 
     const artCanvas = createDisplacedArtworkCanvas(
-      loadedDesignImg,
+      artSource,
       drawX,
       drawY,
       targetW,
@@ -220,18 +249,18 @@ function renderPsdMockup(ctx, w, h, color) {
 
   ctx.save()
   ctx.globalCompositeOperation = 'multiply'
-  ctx.drawImage(layers.shadows, 0, 0, w, h)
+  ctx.drawImage(mockupLayers.shadows, 0, 0, w, h)
   ctx.restore()
 
-  if (layers.highlights) {
+  if (mockupLayers.highlights) {
     ctx.save()
     ctx.globalCompositeOperation = 'screen'
     ctx.globalAlpha = 0.45
-    ctx.drawImage(layers.highlights, 0, 0, w, h)
+    ctx.drawImage(mockupLayers.highlights, 0, 0, w, h)
     ctx.restore()
   }
 
-  if (!loadedDesignImg) {
+  if (!loadedDesignImg && props.layers.length === 0) {
     drawPrintGuide(ctx, printCenterX, printCenterY, printZoneWidth * 0.85, isLightHex(color.hex))
   }
 }
@@ -284,10 +313,12 @@ function renderVectorFallback(ctx, w, h, color) {
   const printCenterX = w * 0.5 + props.designOffsetX
   const printCenterY = h * 0.43 + props.designOffsetY
 
-  if (loadedDesignImg) {
+  const artSource = getActiveArtworkSource()
+  if (artSource) {
     const targetW = printZoneWidth * (props.designScale / 100)
-    const aspect = loadedDesignImg.naturalHeight / (loadedDesignImg.naturalWidth || 1)
-    const targetH = targetW * aspect
+    const srcW = artSource.naturalWidth || artSource.width || 1
+    const srcH = artSource.naturalHeight || artSource.height || srcW
+    const targetH = targetW * (srcH / srcW)
     const drawX = printCenterX - targetW / 2
     const drawY = printCenterY - targetH / 2
 
@@ -299,22 +330,22 @@ function renderVectorFallback(ctx, w, h, color) {
       ctx.globalCompositeOperation = light ? 'multiply' : 'source-over'
       ctx.globalAlpha = light ? 0.94 : 0.92
     }
-    ctx.drawImage(loadedDesignImg, drawX, drawY, targetW, targetH)
+    ctx.drawImage(artSource, drawX, drawY, targetW, targetH)
     ctx.restore()
-  } else {
+  } else if (!loadedDesignImg && props.layers.length === 0) {
     drawPrintGuide(ctx, printCenterX, printCenterY, printZoneWidth * 0.82, isLightHex(color.hex))
   }
 }
 
 function renderCanvas() {
   const canvas = canvasRef.value
-  if (!canvas || !layers) return
+  if (!canvas || !mockupLayers) return
   const ctx = canvas.getContext('2d')
   const w = canvas.width
   const h = canvas.height
   ctx.clearRect(0, 0, w, h)
 
-  if (layers.psdMode) {
+  if (mockupLayers.psdMode) {
     renderPsdMockup(ctx, w, h, props.activeColor)
   } else {
     renderVectorFallback(ctx, w, h, props.activeColor)
@@ -335,18 +366,75 @@ function loadDesignImage(b64) {
   img.src = `data:image/png;base64,${b64}`
 }
 
+function ensureLayersDecoded(layerList) {
+  let needsAsyncLoad = false
+  for (const layer of layerList || []) {
+    if (!layer?.png_base64 || decodedLayerCache.has(layer.png_base64)) continue
+    needsAsyncLoad = true
+    const key = layer.png_base64
+    const img = new Image()
+    img.onload = () => {
+      decodedLayerCache.set(key, img)
+      renderCanvas()
+    }
+    img.src = `data:image/png;base64,${key}`
+  }
+  if (!needsAsyncLoad) {
+    renderCanvas()
+  }
+}
+
 function downloadCompositePreview() {
   const canvas = canvasRef.value
-  if (!canvas || !props.designPngBase64) return
+  if (!canvas || (!props.designPngBase64 && props.layers.length === 0)) return
   const link = document.createElement('a')
   link.href = canvas.toDataURL('image/png')
   link.download = `tee-buddy-2001-${props.activeColor.id}.png`
   link.click()
 }
 
-defineExpose({ downloadCompositePreview })
+function downloadVisibleArtworkPng() {
+  if (props.layers.length > 0) {
+    const visibleImgs = props.layers
+      .filter((layer) => layer.visible !== false && layer.png_base64)
+      .map((layer) => decodedLayerCache.get(layer.png_base64))
+      .filter(Boolean)
+
+    if (!visibleImgs.length) return
+    const cw = visibleImgs[0].naturalWidth || visibleImgs[0].width || 1024
+    const ch = visibleImgs[0].naturalHeight || visibleImgs[0].height || 1024
+    const outCanvas = document.createElement('canvas')
+    outCanvas.width = cw
+    outCanvas.height = ch
+    const outCtx = outCanvas.getContext('2d')
+    for (const img of visibleImgs) {
+      outCtx.drawImage(img, 0, 0, cw, ch)
+    }
+    const link = document.createElement('a')
+    link.href = outCanvas.toDataURL('image/png')
+    link.download = 'tee-buddy-artwork-rgba.png'
+    link.click()
+    return
+  }
+
+  if (!props.designPngBase64) return
+  const link = document.createElement('a')
+  link.href = `data:image/png;base64,${props.designPngBase64}`
+  link.download = 'tee-buddy-artwork-rgba.png'
+  link.click()
+}
+
+defineExpose({ downloadCompositePreview, downloadVisibleArtworkPng })
 
 watch(() => props.designPngBase64, loadDesignImage)
+
+watch(
+  () => props.layers,
+  (nextLayers) => {
+    ensureLayersDecoded(nextLayers)
+  },
+  { deep: true, immediate: true }
+)
 
 watch(
   [
@@ -361,14 +449,17 @@ watch(
 )
 
 onMounted(async () => {
-  layers = await getPsdMockupLayers()
+  mockupLayers = await getPsdMockupLayers()
   emit('layers-ready', {
-    psdMode: layers.psdMode,
-    hasDisplacement: layers.hasDisplacement,
+    psdMode: mockupLayers.psdMode,
+    hasDisplacement: mockupLayers.hasDisplacement,
   })
   if (canvasRef.value) {
-    canvasRef.value.width = layers.width
-    canvasRef.value.height = layers.height
+    canvasRef.value.width = mockupLayers.width
+    canvasRef.value.height = mockupLayers.height
+  }
+  if (props.layers.length > 0) {
+    ensureLayersDecoded(props.layers)
   }
   if (props.designPngBase64) {
     loadDesignImage(props.designPngBase64)
@@ -380,7 +471,7 @@ onMounted(async () => {
 
 <template>
   <div class="canvas-stage" :class="{ compact }">
-    <div v-if="generating" class="print-progress-bar" aria-hidden="true" />
+    <div v-if="generating || statusMessage" class="print-progress-bar" aria-hidden="true" />
     <canvas
       ref="canvasRef"
       width="760"
@@ -388,8 +479,8 @@ onMounted(async () => {
       class="shirt-canvas"
       :style="canvasZoomStyle"
     />
-    <div v-if="generating" class="generating-badge" role="status">
-      Generating transparent RGBA print...
+    <div v-if="generating || statusMessage" class="generating-badge" role="status">
+      {{ statusMessage || 'Generating transparent RGBA print...' }}
     </div>
   </div>
 </template>

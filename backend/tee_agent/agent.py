@@ -54,6 +54,8 @@ def create_tshirt_design(
     topic: str,
     shirt_text: str = "",
     art_direction_notes: str = "",
+    max_ink_colors: int = 2,
+    ink_colors: list[str] | None = None,
 ) -> dict:
     """Generate a transparent RGBA t-shirt design graphic using Vertex AI Model Garden.
 
@@ -64,12 +66,16 @@ def create_tshirt_design(
         topic: Concrete visual subject description.
         shirt_text: Optional concise text to render on the shirt.
         art_direction_notes: Optional brief composition/color notes from the design director.
+        max_ink_colors: Number of flat spot ink colors (1, 2, or 3).
+        ink_colors: Optional list of hex color codes for the spot inks.
     """
     result = generate_rgba_design(
         template_id=template_id,
         topic=topic,
         shirt_text=shirt_text,
         art_direction_notes=art_direction_notes,
+        max_ink_colors=max_ink_colors,
+        ink_colors=ink_colors,
     )
     return {
         "status": "ok",

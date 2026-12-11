@@ -41,10 +41,11 @@
 ---
 
 ## Layout & Signature Moves
-1. **Two-Step Studio Workflow (`App.vue`):**
-   * **Masthead Stepper:** Sharp `1px` segmented toggle (`1. Brief & Style` / `2. Refine & Export`). Automatically advances to Step 2 once artwork is generated.
-   * **Step 1 — Brief & Style (`360px` / `1fr`):** Compact sticky garment preview (`ShirtCanvas.vue`) + Garment Color Wall (`ColorWall.vue`) on the left, paired with the Print Style matrix (`TemplateSelector.vue`) and Artwork Brief form (`DesignControls.vue`) on the right.
-   * **Step 2 — Refine & Export (`1fr` / `360px`):** Full-height daylight garment stage (`ShirtCanvas.vue`) with `1×` / `1.75×` / `2.5×` zoom on the left, paired with a focused Refinement inspector (`RefinementPanel.vue`) for colorway swaps, artwork placement sliders, ink blend/wrinkle finish, and PNG exports.
+1. **Three-Step Studio Workflow (`App.vue`):**
+   * **Masthead Stepper:** Sharp `1px` segmented toggle (`1. Brief` / `2. Preview` / `3. Refine`). Automatically advances to Preview once artwork is generated, then separates spot inks via Nano Banana 3 when entering Refine.
+   * **Step 1 — Brief (`360px` / `1fr`):** Compact sticky garment preview (`ShirtCanvas.vue`) + Garment Color Wall (`ColorWall.vue`) on the left, paired with the Print Style matrix (`TemplateSelector.vue`) and 1–3 spot-ink Artwork Brief form (`DesignControls.vue`) on the right.
+   * **Step 2 — Preview (`1fr` / `360px`):** Full-height daylight garment stage (`ShirtCanvas.vue`) with `1×` / `1.75×` / `2.5×` zoom on the left, paired with `PreviewPanel.vue` for garment colorway inspection, spot-ink proof, quick PNG exports, and `Separate Ink Layers & Refine` trigger.
+   * **Step 3 — Refine (`1fr` / `380px`):** Multi-layer `ShirtCanvas.vue` stage paired with `RefinementPanel.vue` for per-ink `Show`/`Hide` toggles, Nano Banana 3 exact-HEX ink recoloring, per-plate PNG downloads, colorway swaps, placement sliders, ink blend/wrinkle finish, and composite/visible-artwork exports.
    * Collapses cleanly to a single column below `960px`.
 2. **High-Contrast Black/White Invert Selection:** Every active state (print style cell, segmented ink/resolution toggle, zoom preset, active button hover) snaps cleanly to `#0a0a0a` ground with `#ffffff` ink at `0px` border-radius (`150ms cubic-bezier(0.22, 1, 0.36, 1)`).
 3. **Daylight Loading Feedback:** Top `3px` sweeping black hairline progress bar + crisp bottom status tag—no dark blurred spinner overlay.

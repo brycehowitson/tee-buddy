@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import sys
 from io import BytesIO
 from pathlib import Path
@@ -17,6 +18,9 @@ from tee_agent.image_service import (  # noqa: E402
     build_image_prompt,
     ensure_rgba_png,
     has_meaningful_transparency,
+    recolor_ink_layer,
+    separate_ink_layers,
+    separate_inks_by_color,
 )
 from tee_agent.templates import get_template, list_templates  # noqa: E402
 from tee_agent.validator import evaluate_design_prompt, run_deterministic_checks  # noqa: E402
@@ -140,7 +144,18 @@ def test_build_image_prompt_modes():
     assert "Jet Black (#18181b)" in spot_prompt
     assert "negative space" in spot_prompt.lower()
     assert "2 flat spot ink colors" in spot_prompt
-    assert "#f8fafc, #f97316" in spot_prompt
+    assert "#F8FAFC, #F97316" in spot_prompt
+
+    one_ink_prompt = build_image_prompt(
+        tpl,
+        "mountain coffee pot",
+        "",
+        native_rgba=True,
+        max_ink_colors=1,
+        ink_colors=["#ffffff"],
+    )
+    assert "1 flat spot ink color" in one_ink_prompt
+    assert "#FFFFFF" in one_ink_prompt
 
 
 def test_ensure_rgba_png_strips_solid_background():
@@ -177,3 +192,141 @@ def test_ensure_rgba_png_preserves_native_alpha():
     out_img = Image.open(BytesIO(png_bytes))
     assert out_img.getpixel((0, 0))[3] == 0
     assert out_img.getpixel((50, 50))[3] == 255
+
+
+def _make_png_bytes(img: Image.Image) -> bytes:
+    buf = BytesIO()
+    img.save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def test_separate_inks_by_color_splits_three_spot_inks():
+    img = Image.new("RGBA", (90, 30), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
+    draw.rectangle((0, 0, 29, 29), fill=(247, 247, 245, 255))  # White ink
+    draw.rectangle((30, 0, 59, 29), fill=(200, 30, 30, 255))   # Red ink
+    draw.rectangle((60, 0, 89, 29), fill=(232, 185, 35, 255))  # Gold ink
+
+    raw = _make_png_bytes(img)
+    layers = separate_inks_by_color(raw, ["#F7F7F5", "#C81E1E", "#E8B923"])
+    assert len(layers) == 3
+
+    layer0 = Image.open(BytesIO(layers[0][1]))
+    layer1 = Image.open(BytesIO(layers[1][1]))
+    layer2 = Image.open(BytesIO(layers[2][1]))
+
+    # White pixel belongs only to layer 0
+    assert layer0.getpixel((15, 15))[3] == 255
+    assert layer1.getpixel((15, 15))[3] == 0
+    assert layer2.getpixel((15, 15))[3] == 0
+
+    # Red pixel belongs only to layer 1
+    assert layer0.getpixel((45, 15))[3] == 0
+    assert layer1.getpixel((45, 15))[3] == 255
+    assert layer2.getpixel((45, 15))[3] == 0
+
+    # Gold pixel belongs only to layer 2
+    assert layer0.getpixel((75, 15))[3] == 0
+    assert layer1.getpixel((75, 15))[3] == 0
+    assert layer2.getpixel((75, 15))[3] == 255
+
+
+def test_separate_ink_layers_single_ink_skips_api():
+    img = Image.new("RGBA", (60, 60), (0, 0, 0, 0))
+    b64 = base64.b64encode(_make_png_bytes(img)).decode("ascii")
+
+    with patch("tee_agent.image_service._build_image_client") as mock_client:
+        res = separate_ink_layers(b64, ["#f7f7f5"], interaction_id="int_123")
+
+    mock_client.assert_not_called()
+    assert res["method"] == "single_ink"
+    assert len(res["layers"]) == 1
+    assert res["layers"][0]["hex"] == "#F7F7F5"
+    assert res["layers"][0]["interaction_id"] == "int_123"
+    assert res["layers"][0]["source"] == "single_ink"
+
+
+def test_separate_ink_layers_nb3_and_fallback():
+    base_img = Image.new("RGBA", (60, 30), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(base_img)
+    draw.rectangle((0, 0, 29, 29), fill=(255, 255, 255, 255))
+    draw.rectangle((30, 0, 59, 29), fill=(200, 30, 30, 255))
+    base_b64 = base64.b64encode(_make_png_bytes(base_img)).decode("ascii")
+
+    plate_a = Image.new("RGBA", (60, 30), (0, 0, 0, 0))
+    ImageDraw.Draw(plate_a).rectangle((0, 0, 29, 29), fill=(255, 255, 255, 255))
+    plate_b = Image.new("RGBA", (60, 30), (0, 0, 0, 0))
+    ImageDraw.Draw(plate_b).rectangle((30, 0, 59, 29), fill=(200, 30, 30, 255))
+
+    # Case 1: NB3 returns both plates in reverse order -> matched cleanly to target hexes
+    fake_nb3_result = SimpleNamespace(
+        id="int_sep",
+        outputs=[
+            SimpleNamespace(type="image", data=base64.b64encode(_make_png_bytes(plate_b)).decode("ascii")),
+            SimpleNamespace(type="image", data=base64.b64encode(_make_png_bytes(plate_a)).decode("ascii")),
+        ],
+    )
+    fake_client = MagicMock()
+    fake_client.interactions.create.return_value = fake_nb3_result
+
+    with patch("tee_agent.image_service._build_image_client", return_value=fake_client):
+        res = separate_ink_layers(base_b64, ["#FFFFFF", "#C81E1E"])
+
+    assert res["method"] == "nb3_layer_decomposition"
+    assert len(res["layers"]) == 2
+    assert res["layers"][0]["hex"] == "#FFFFFF"
+    assert res["layers"][0]["source"] == "nb3_layer_decomposition"
+    out0 = Image.open(BytesIO(base64.b64decode(res["layers"][0]["png_base64"])))
+    assert out0.getpixel((10, 10))[3] == 255
+    assert out0.getpixel((40, 10))[3] == 0
+
+    # Case 2: NB3 returns only 1 plate -> falls back smoothly to Pillow color separation
+    fake_client.interactions.create.return_value = SimpleNamespace(
+        id="int_one",
+        outputs=[
+            SimpleNamespace(type="image", data=base64.b64encode(_make_png_bytes(plate_a)).decode("ascii")),
+        ],
+    )
+    with patch("tee_agent.image_service._build_image_client", return_value=fake_client):
+        fallback_res = separate_ink_layers(base_b64, ["#FFFFFF", "#C81E1E"])
+
+    assert fallback_res["method"] == "color_separation_fallback"
+    assert len(fallback_res["layers"]) == 2
+    assert fallback_res["note"] is not None
+
+
+def test_recolor_ink_layer_calls_nb3():
+    src_img = Image.new("RGBA", (80, 80), (0, 0, 0, 0))
+    ImageDraw.Draw(src_img).rectangle((20, 20, 60, 60), fill=(255, 255, 255, 255))
+    src_b64 = base64.b64encode(_make_png_bytes(src_img)).decode("ascii")
+
+    recolored_img = Image.new("RGBA", (80, 80), (0, 0, 0, 0))
+    ImageDraw.Draw(recolored_img).rectangle((20, 20, 60, 60), fill=(46, 134, 171, 255))
+    recolored_b64 = base64.b64encode(_make_png_bytes(recolored_img)).decode("ascii")
+
+    fake_result = SimpleNamespace(
+        id="int_recolor_1",
+        output_image=SimpleNamespace(data=recolored_b64),
+    )
+    fake_client = MagicMock()
+    fake_client.interactions.create.return_value = fake_result
+
+    with patch("tee_agent.image_service._build_image_client", return_value=fake_client):
+        res = recolor_ink_layer(
+            layer_png_base64=src_b64,
+            from_hex="#ffffff",
+            to_hex="#2e86ab",
+            layer_label="Ink 1",
+            shirt_color_name="Black",
+            shirt_color_hex="#161616",
+            image_size="1K",
+        )
+
+    assert res["hex"] == "#2E86AB"
+    assert res["interaction_id"] == "int_recolor_1"
+    assert res["native_rgba_used"] is True
+    assert (res["width"], res["height"]) == (80, 80)
+    kwargs = fake_client.interactions.create.call_args.kwargs
+    assert kwargs["response_format"]["background"] == "transparent"
+    assert kwargs["response_format"]["mime_type"] == "image/png"
+    assert "#2E86AB" in kwargs["input"][1]["text"]

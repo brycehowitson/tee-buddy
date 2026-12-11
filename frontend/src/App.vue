@@ -4,11 +4,14 @@ import TemplateSelector from './components/TemplateSelector.vue'
 import DesignControls from './components/DesignControls.vue'
 import ShirtCanvas from './components/ShirtCanvas.vue'
 import ColorWall from './components/ColorWall.vue'
+import PreviewPanel from './components/PreviewPanel.vue'
 import RefinementPanel from './components/RefinementPanel.vue'
 import {
   fetchHealth,
   fetchTemplates,
   generateDesign,
+  recolorLayer,
+  separateLayers,
   validateDesignPrompt,
 } from './services/api'
 
@@ -16,6 +19,7 @@ const health = ref(null)
 const templates = ref([])
 const shirtColors = ref([])
 
+// 1: Brief -> 2: Preview -> 3: Refine
 const currentStep = ref(1)
 
 const selectedTemplateId = ref('retro-80s')
@@ -25,10 +29,10 @@ const topic = ref('')
 const shirtText = ref('')
 const artNotes = ref('')
 const imageSize = ref('1K')
-const maxInkColors = ref(0)
+const maxInkColors = ref(2)
 const inkColors = ref(['#f7f7f5', '#c81e1e', '#e8b923'])
 
-// Placement & finish state (preserved across Step 1 <-> Step 2)
+// Placement & finish state (preserved across steps)
 const designScale = ref(72)
 const designOffsetX = ref(0)
 const designOffsetY = ref(0)
@@ -37,14 +41,35 @@ const blendInk = ref(true)
 const wrinkleWarp = ref(true)
 const hasDisplacement = ref(false)
 
+const previewCanvasRef = ref(null)
 const refineCanvasRef = ref(null)
 
 const validating = ref(false)
 const generating = ref(false)
+const separating = ref(false)
+const recoloringIndex = ref(-1)
 const validation = ref(null)
 const errorMessage = ref('')
+
 const designPngBase64 = ref('')
 const designMeta = ref(null)
+const generationInteractionId = ref('')
+const generatedInkColors = ref([])
+
+const inkLayers = ref([])
+const layerMethod = ref('')
+const layerNote = ref('')
+
+const busy = computed(() => generating.value || separating.value || recoloringIndex.value >= 0)
+
+const canvasStatusMessage = computed(() => {
+  if (generating.value) return 'Generating transparent RGBA print...'
+  if (separating.value) return 'Separating ink layers via Nano Banana 3...'
+  if (recoloringIndex.value >= 0) {
+    return `Recoloring Ink ${recoloringIndex.value + 1} via Nano Banana 3...`
+  }
+  return ''
+})
 
 const activeShirtColor = computed(() => {
   if (customHex.value) {
@@ -95,8 +120,15 @@ onMounted(async () => {
   }
 })
 
-function goToStep(step) {
-  if (step === 2 && !designPngBase64.value) return
+async function goToStep(step) {
+  if (busy.value) return
+  if (step > 1 && !designPngBase64.value) return
+
+  if (step === 3 && inkLayers.value.length === 0) {
+    await handleEnterRefine()
+    return
+  }
+
   currentStep.value = step
   if (step === 1) {
     previewZoom.value = 1
@@ -115,6 +147,14 @@ function handleResetPlacement() {
 }
 
 function handleDownloadArtwork() {
+  if (currentStep.value === 3 && refineCanvasRef.value) {
+    refineCanvasRef.value.downloadVisibleArtworkPng()
+    return
+  }
+  if (currentStep.value === 2 && previewCanvasRef.value) {
+    previewCanvasRef.value.downloadVisibleArtworkPng()
+    return
+  }
   if (!designPngBase64.value) return
   const link = document.createElement('a')
   link.href = `data:image/png;base64,${designPngBase64.value}`
@@ -123,7 +163,19 @@ function handleDownloadArtwork() {
 }
 
 function handleDownloadPreview() {
-  refineCanvasRef.value?.downloadCompositePreview()
+  if (currentStep.value === 3) {
+    refineCanvasRef.value?.downloadCompositePreview()
+  } else {
+    previewCanvasRef.value?.downloadCompositePreview()
+  }
+}
+
+function handleDownloadSingleLayer(layer) {
+  if (!layer?.png_base64) return
+  const link = document.createElement('a')
+  link.href = `data:image/png;base64,${layer.png_base64}`
+  link.download = `tee-buddy-ink-${layer.index + 1}.png`
+  link.click()
 }
 
 function handleUseExample(tpl) {
@@ -169,6 +221,7 @@ async function handleGenerate() {
   generating.value = true
   errorMessage.value = ''
   try {
+    const requestedInks = inkColors.value.slice(0, maxInkColors.value)
     const res = await generateDesign({
       template_id: selectedTemplateId.value,
       topic: topic.value,
@@ -178,11 +231,16 @@ async function handleGenerate() {
       shirt_color_name: activeShirtColor.value.name,
       shirt_color_hex: activeShirtColor.value.hex,
       max_ink_colors: maxInkColors.value,
-      ink_colors: maxInkColors.value > 0 ? inkColors.value.slice(0, maxInkColors.value) : [],
+      ink_colors: requestedInks,
     })
     validation.value = res.validation
     if (res.approved && res.design_png_base64) {
       designPngBase64.value = res.design_png_base64
+      generationInteractionId.value = res.interaction_id || ''
+      generatedInkColors.value = res.ink_colors?.length ? res.ink_colors : requestedInks
+      inkLayers.value = []
+      layerMethod.value = ''
+      layerNote.value = ''
       designMeta.value = {
         model_used: res.model_used,
         native_rgba_used: res.native_rgba_used,
@@ -197,6 +255,104 @@ async function handleGenerate() {
     errorMessage.value = err.message
   } finally {
     generating.value = false
+  }
+}
+
+async function handleEnterRefine() {
+  if (!designPngBase64.value) return
+  if (inkLayers.value.length > 0) {
+    currentStep.value = 3
+    window.scrollTo({ top: 0, behavior: 'smooth' })
+    return
+  }
+
+  separating.value = true
+  errorMessage.value = ''
+  try {
+    const inks = generatedInkColors.value.length
+      ? generatedInkColors.value
+      : inkColors.value.slice(0, maxInkColors.value)
+
+    const res = await separateLayers({
+      design_png_base64: designPngBase64.value,
+      ink_colors: inks,
+      interaction_id: generationInteractionId.value || null,
+      image_size: imageSize.value,
+    })
+
+    inkLayers.value = (res.layers || []).map((layer) => ({
+      ...layer,
+      hex: layer.hex.toUpperCase(),
+      pendingHex: layer.hex.toUpperCase(),
+      visible: true,
+    }))
+    layerMethod.value = res.method || ''
+    layerNote.value = res.note || ''
+    currentStep.value = 3
+    window.scrollTo({ top: 0, behavior: 'smooth' })
+  } catch (err) {
+    errorMessage.value = err.message
+  } finally {
+    separating.value = false
+  }
+}
+
+function handleToggleLayer(index) {
+  inkLayers.value = inkLayers.value.map((layer) =>
+    layer.index === index ? { ...layer, visible: !(layer.visible !== false) } : layer
+  )
+}
+
+function handleUpdatePendingHex({ index, hex }) {
+  const normalized = hex.toUpperCase()
+  inkLayers.value = inkLayers.value.map((layer) =>
+    layer.index === index ? { ...layer, pendingHex: normalized } : layer
+  )
+}
+
+async function handleRecolorLayer(index) {
+  const target = inkLayers.value.find((layer) => layer.index === index)
+  if (!target) return
+  const nextHex = (target.pendingHex || target.hex).toUpperCase()
+  if (nextHex === target.hex.toUpperCase()) return
+
+  recoloringIndex.value = index
+  errorMessage.value = ''
+  try {
+    const prevId =
+      target.interaction_id &&
+      (target.source === 'single_ink' || target.source === 'nb3_recolor')
+        ? target.interaction_id
+        : null
+
+    const res = await recolorLayer({
+      layer_png_base64: target.png_base64,
+      from_hex: target.hex,
+      to_hex: nextHex,
+      layer_label: target.label,
+      shirt_color_name: activeShirtColor.value.name,
+      shirt_color_hex: activeShirtColor.value.hex,
+      image_size: imageSize.value,
+      previous_interaction_id: prevId,
+    })
+
+    inkLayers.value = inkLayers.value.map((layer) =>
+      layer.index === index
+        ? {
+            ...layer,
+            png_base64: res.layer_png_base64,
+            hex: res.hex.toUpperCase(),
+            pendingHex: res.hex.toUpperCase(),
+            visible: true,
+            interaction_id: res.interaction_id || layer.interaction_id,
+            source: 'nb3_recolor',
+          }
+        : layer
+    )
+  } catch (err) {
+    errorMessage.value = err.message
+  } finally {
+    recoloringIndex.value = -1
   }
 }
 </script>
@@ -215,19 +371,30 @@ async function handleGenerate() {
           type="button"
           class="step-btn"
           :class="{ active: currentStep === 1 }"
+          :disabled="busy"
           @click="goToStep(1)"
         >
-          1. Brief &amp; Style
+          1. Brief
         </button>
         <button
           type="button"
           class="step-btn"
           :class="{ active: currentStep === 2 }"
-          :disabled="!designPngBase64"
-          :title="designPngBase64 ? 'Refine artwork placement and export' : 'Generate artwork first'"
+          :disabled="!designPngBase64 || busy"
+          :title="designPngBase64 ? 'Inspect artwork on garment' : 'Generate artwork first'"
           @click="goToStep(2)"
         >
-          2. Refine &amp; Export
+          2. Preview
+        </button>
+        <button
+          type="button"
+          class="step-btn"
+          :class="{ active: currentStep === 3 }"
+          :disabled="!designPngBase64 || busy"
+          :title="designPngBase64 ? 'Separate ink layers, recolor, and export' : 'Generate artwork first'"
+          @click="goToStep(3)"
+        >
+          3. Refine
         </button>
       </nav>
 
@@ -239,7 +406,7 @@ async function handleGenerate() {
       </div>
     </header>
 
-    <!-- STEP 1: BRIEF & STYLE (Compact Preview + Full Brief Controls) -->
+    <!-- STEP 1: BRIEF & STYLE (Compact Preview + Prompt/Style/Spot Ink Setup) -->
     <main v-if="currentStep === 1" class="workspace workspace-step1">
       <div class="stage-column">
         <div class="stage-bar">
@@ -254,6 +421,7 @@ async function handleGenerate() {
           compact
           :active-color="activeShirtColor"
           :design-png-base64="designPngBase64"
+          :layers="inkLayers"
           :design-scale="designScale"
           :design-offset-x="designOffsetX"
           :design-offset-y="designOffsetY"
@@ -261,6 +429,7 @@ async function handleGenerate() {
           :wrinkle-warp="wrinkleWarp"
           :preview-zoom="1"
           :generating="generating"
+          :status-message="canvasStatusMessage"
           @layers-ready="handleLayersReady"
         />
 
@@ -281,7 +450,7 @@ async function handleGenerate() {
             class="btn btn-secondary btn-sm refine-jump-btn"
             @click="goToStep(2)"
           >
-            Refine Current Artwork →
+            Return to Preview →
           </button>
         </div>
       </div>
@@ -318,8 +487,76 @@ async function handleGenerate() {
       </div>
     </main>
 
-    <!-- STEP 2: REFINE & EXPORT (Large Stage + Focused Refinement Controls) -->
-    <main v-else class="workspace workspace-step2">
+    <!-- STEP 2: PREVIEW (Large Stage + Garment Colorways + Separate Ink Layers CTA) -->
+    <main v-else-if="currentStep === 2" class="workspace workspace-step2">
+      <div class="stage-column">
+        <div class="stage-bar">
+          <div class="garment-tag tabular">
+            <strong>{{ activeShirtColor.name }}</strong>
+            <span class="hex-readout">{{ activeShirtColor.hex.toUpperCase() }}</span>
+          </div>
+
+          <div class="zoom-segmented" role="group" aria-label="Preview zoom">
+            <button
+              v-for="preset in [
+                { label: '1×', val: 1 },
+                { label: '1.75×', val: 1.75 },
+                { label: '2.5×', val: 2.5 },
+              ]"
+              :key="preset.val"
+              type="button"
+              class="zoom-seg-btn tabular"
+              :class="{ active: Math.abs(previewZoom - preset.val) < 0.05 }"
+              @click="previewZoom = preset.val"
+            >
+              {{ preset.label }}
+            </button>
+          </div>
+        </div>
+
+        <ShirtCanvas
+          ref="previewCanvasRef"
+          :active-color="activeShirtColor"
+          :design-png-base64="designPngBase64"
+          :layers="inkLayers"
+          :design-scale="designScale"
+          :design-offset-x="designOffsetX"
+          :design-offset-y="designOffsetY"
+          :blend-ink="blendInk"
+          :wrinkle-warp="wrinkleWarp"
+          :preview-zoom="previewZoom"
+          :generating="generating || separating"
+          :status-message="canvasStatusMessage"
+          @layers-ready="handleLayersReady"
+        />
+      </div>
+
+      <div class="inspector-column">
+        <PreviewPanel
+          v-model:custom-hex="customHex"
+          :shirt-colors="shirtColors"
+          :selected-color-id="selectedColorId"
+          :active-color="activeShirtColor"
+          :template-name="activeTemplateName"
+          :ink-colors="generatedInkColors"
+          :has-separated-layers="inkLayers.length > 0"
+          :design-png-base64="designPngBase64"
+          :meta="designMeta"
+          :generating="generating"
+          :separating="separating"
+          :error-message="errorMessage"
+          @select-color="selectedColorId = $event"
+          @enter-refine="handleEnterRefine"
+          @edit-brief="goToStep(1)"
+          @regenerate="handleGenerate"
+          @download-artwork="handleDownloadArtwork"
+          @download-preview="handleDownloadPreview"
+        />
+      </div>
+    </main>
+
+    <!-- STEP 3: REFINE & EXPORT (Large Multi-Layer Stage + Per-Ink Toggle & NB3 Recolor) -->
+    <main v-else class="workspace workspace-step3">
       <div class="stage-column">
         <div class="stage-bar">
           <div class="garment-tag tabular">
@@ -349,13 +586,15 @@ async function handleGenerate() {
           ref="refineCanvasRef"
           :active-color="activeShirtColor"
           :design-png-base64="designPngBase64"
+          :layers="inkLayers"
           :design-scale="designScale"
           :design-offset-x="designOffsetX"
           :design-offset-y="designOffsetY"
           :blend-ink="blendInk"
           :wrinkle-warp="wrinkleWarp"
           :preview-zoom="previewZoom"
-          :generating="generating"
+          :generating="busy"
+          :status-message="canvasStatusMessage"
           @layers-ready="handleLayersReady"
         />
       </div>
@@ -371,18 +610,27 @@ async function handleGenerate() {
           :shirt-colors="shirtColors"
           :selected-color-id="selectedColorId"
           :active-color="activeShirtColor"
+          :ink-layers="inkLayers"
+          :layer-method="layerMethod"
+          :layer-note="layerNote"
+          :recoloring-index="recoloringIndex"
           :has-displacement="hasDisplacement"
           :design-png-base64="designPngBase64"
           :template-name="activeTemplateName"
           :meta="designMeta"
           :generating="generating"
+          :separating="separating"
           :error-message="errorMessage"
           @select-color="selectedColorId = $event"
+          @toggle-layer="handleToggleLayer"
+          @update-pending-hex="handleUpdatePendingHex"
+          @recolor-layer="handleRecolorLayer"
+          @download-layer="handleDownloadSingleLayer"
           @reset-placement="handleResetPlacement"
           @download-artwork="handleDownloadArtwork"
           @download-preview="handleDownloadPreview"
+          @back-preview="goToStep(2)"
           @edit-brief="goToStep(1)"
-          @regenerate="handleGenerate"
         />
       </div>
     </main>
@@ -501,9 +749,14 @@ async function handleGenerate() {
   grid-template-columns: 360px minmax(0, 1fr);
 }
 
-/* Step 2: Large studio preview stage on left, focused refinement controls on right */
+/* Step 2: Large studio preview stage on left, colorway & separate CTA on right */
 .workspace-step2 {
   grid-template-columns: minmax(0, 1fr) 360px;
+}
+
+/* Step 3: Large multi-layer studio stage on left, ink layers/recolor/placement on right */
+.workspace-step3 {
+  grid-template-columns: minmax(0, 1fr) 380px;
 }
 
 .stage-column {
@@ -613,7 +866,8 @@ async function handleGenerate() {
   }
 
   .workspace-step1,
-  .workspace-step2 {
+  .workspace-step2,
+  .workspace-step3 {
     grid-template-columns: 1fr;
   }
 

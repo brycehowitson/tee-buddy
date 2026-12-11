@@ -7,6 +7,10 @@ const props = defineProps({
   selectedColorId: { type: String, required: true },
   customHex: { type: String, default: '' },
   activeColor: { type: Object, required: true },
+  inkLayers: { type: Array, default: () => [] },
+  layerMethod: { type: String, default: '' },
+  layerNote: { type: String, default: '' },
+  recoloringIndex: { type: Number, default: -1 },
   designScale: { type: Number, required: true },
   designOffsetX: { type: Number, required: true },
   designOffsetY: { type: Number, required: true },
@@ -17,12 +21,17 @@ const props = defineProps({
   templateName: { type: String, default: '' },
   meta: { type: Object, default: null },
   generating: { type: Boolean, default: false },
+  separating: { type: Boolean, default: false },
   errorMessage: { type: String, default: '' },
 })
 
 const emit = defineEmits([
   'select-color',
   'update:customHex',
+  'toggle-layer',
+  'update-pending-hex',
+  'recolor-layer',
+  'download-layer',
   'update:designScale',
   'update:designOffsetX',
   'update:designOffsetY',
@@ -31,17 +40,105 @@ const emit = defineEmits([
   'reset-placement',
   'download-artwork',
   'download-preview',
+  'back-preview',
   'edit-brief',
-  'regenerate',
 ])
+
+const busy = computed(() => props.generating || props.separating || props.recoloringIndex >= 0)
 
 const isPlacementModified = computed(() => {
   return props.designScale !== 72 || props.designOffsetX !== 0 || props.designOffsetY !== 0
+})
+
+const hasVisibleLayer = computed(() => {
+  return props.inkLayers.length === 0 || props.inkLayers.some((l) => l.visible !== false)
+})
+
+const methodLabel = computed(() => {
+  if (props.layerMethod === 'nb3_layer_decomposition') return 'NB3 Layers'
+  if (props.layerMethod === 'single_ink') return 'Single Ink'
+  if (props.layerMethod === 'color_separation_fallback') return 'Color Split'
+  return ''
 })
 </script>
 
 <template>
   <aside class="refine-panel">
+    <div v-if="inkLayers.length" class="panel-block">
+      <div class="block-head">
+        <h2>Ink Layers</h2>
+        <span v-if="methodLabel" class="spec-meta">{{ methodLabel }}</span>
+      </div>
+
+      <p v-if="layerNote" class="layer-note">{{ layerNote }}</p>
+
+      <div class="layers-list">
+        <div
+          v-for="layer in inkLayers"
+          :key="layer.index"
+          class="layer-row"
+          :class="{ 'is-hidden': layer.visible === false }"
+        >
+          <div class="layer-top">
+            <button
+              type="button"
+              class="vis-btn tabular"
+              :class="{ on: layer.visible !== false }"
+              :aria-pressed="layer.visible !== false"
+              @click="emit('toggle-layer', layer.index)"
+            >
+              <span class="vis-box" aria-hidden="true" />
+              <span>{{ layer.visible !== false ? 'Show' : 'Hide' }}</span>
+            </button>
+
+            <div class="layer-identity tabular">
+              <strong>{{ layer.label }}</strong>
+              <span class="swatch-sq" :style="{ backgroundColor: layer.hex }" />
+              <span class="hex-readout">{{ layer.hex.toUpperCase() }}</span>
+            </div>
+          </div>
+
+          <div class="layer-actions">
+            <label class="target-picker tabular" :title="`Choose new target ink color for ${layer.label}`">
+              <input
+                type="color"
+                :value="layer.pendingHex || layer.hex"
+                :disabled="busy"
+                @input="emit('update-pending-hex', { index: layer.index, hex: $event.target.value })"
+              />
+              <span>{{ (layer.pendingHex || layer.hex).toUpperCase() }}</span>
+            </label>
+
+            <button
+              type="button"
+              class="btn btn-secondary btn-xs recolor-btn"
+              :disabled="
+                busy ||
+                (layer.pendingHex || layer.hex).toUpperCase() === layer.hex.toUpperCase()
+              "
+              @click="emit('recolor-layer', layer.index)"
+            >
+              {{ recoloringIndex === layer.index ? 'Recoloring...' : 'Recolor' }}
+            </button>
+
+            <button
+              type="button"
+              class="btn btn-secondary btn-xs"
+              :disabled="busy"
+              :title="`Download ${layer.label} transparent PNG plate`"
+              @click="emit('download-layer', layer)"
+            >
+              PNG
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div v-if="errorMessage" class="error-box" style="margin-top: 12px" role="alert">
+        {{ errorMessage }}
+      </div>
+    </div>
+
     <div class="panel-block">
       <ColorWall
         :shirt-colors="shirtColors"
@@ -150,7 +247,7 @@ const isPlacementModified = computed(() => {
         <button
           type="button"
           class="btn btn-primary"
-          :disabled="!designPngBase64 || generating"
+          :disabled="!designPngBase64 || busy"
           @click="emit('download-preview')"
         >
           Download Shirt Preview
@@ -158,7 +255,7 @@ const isPlacementModified = computed(() => {
         <button
           type="button"
           class="btn btn-secondary"
-          :disabled="!designPngBase64 || generating"
+          :disabled="(!designPngBase64 && !inkLayers.length) || !hasVisibleLayer || busy"
           @click="emit('download-artwork')"
         >
           Download Artwork PNG
@@ -172,7 +269,7 @@ const isPlacementModified = computed(() => {
         <strong>{{ templateName || 'Custom Print' }}</strong>
       </div>
 
-      <div v-if="errorMessage" class="error-box" role="alert">
+      <div v-if="!inkLayers.length && errorMessage" class="error-box" role="alert">
         {{ errorMessage }}
       </div>
 
@@ -180,18 +277,18 @@ const isPlacementModified = computed(() => {
         <button
           type="button"
           class="btn btn-secondary btn-sm"
-          :disabled="generating"
-          @click="emit('edit-brief')"
+          :disabled="busy"
+          @click="emit('back-preview')"
         >
-          ← Edit Brief
+          ← Preview
         </button>
         <button
           type="button"
           class="btn btn-secondary btn-sm"
-          :disabled="generating"
-          @click="emit('regenerate')"
+          :disabled="busy"
+          @click="emit('edit-brief')"
         >
-          {{ generating ? 'Regenerating...' : 'Regenerate' }}
+          ← Edit Brief
         </button>
       </div>
     </div>
@@ -219,7 +316,7 @@ const isPlacementModified = computed(() => {
   align-items: baseline;
   justify-content: space-between;
   gap: 8px;
-  margin-bottom: 14px;
+  margin-bottom: 12px;
 }
 
 .block-head h2 {
@@ -234,6 +331,130 @@ const isPlacementModified = computed(() => {
 .spec-meta {
   font-size: 11px;
   color: var(--ink-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.layer-note {
+  margin: 0 0 10px;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--ink-muted);
+}
+
+.layers-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.layer-row {
+  padding: 10px 12px;
+  border: 1px solid var(--rule);
+  background: var(--paper);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  transition: background-color var(--transition);
+}
+
+.layer-row.is-hidden .layer-identity,
+.layer-row.is-hidden .layer-actions {
+  opacity: 0.5;
+}
+
+.layer-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.vis-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px;
+  border: 1px solid var(--rule-strong);
+  background: var(--paper);
+  color: var(--ink-secondary);
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+
+.vis-box {
+  width: 8px;
+  height: 8px;
+  border: 1px solid currentColor;
+  background: transparent;
+}
+
+.vis-btn.on {
+  background: var(--ink);
+  color: var(--paper);
+}
+
+.vis-btn.on .vis-box {
+  background: var(--paper);
+}
+
+.layer-identity {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.swatch-sq {
+  width: 12px;
+  height: 12px;
+  border: 1px solid rgba(0, 0, 0, 0.25);
+  flex-shrink: 0;
+}
+
+.hex-readout {
+  font-size: 11px;
+  color: var(--ink-muted);
+}
+
+.layer-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.target-picker {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--rule-strong);
+  background: var(--surface-tint);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.target-picker input[type='color'] {
+  width: 15px;
+  height: 15px;
+  padding: 0;
+  border: 1px solid var(--rule-strong);
+  background: transparent;
+  cursor: pointer;
+}
+
+.btn-xs {
+  padding: 5px 10px;
+  font-size: 10px;
+  height: 28px;
+}
+
+.recolor-btn {
+  flex: 1;
 }
 
 .text-reset {
