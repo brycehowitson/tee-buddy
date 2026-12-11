@@ -55,6 +55,7 @@ const generating = ref(false)
 const separating = ref(false)
 const recoloringIndex = ref(-1)
 const validation = ref(null)
+const validationCheckId = ref(0)
 const errorMessage = ref('')
 
 const designPngBase64 = ref('')
@@ -299,6 +300,7 @@ async function handleValidate() {
       shirt_text: shirtText.value,
     })
     validation.value = res
+    validationCheckId.value += 1
     finishConsoleEntry(token, {
       model: res.stage || health.value?.models?.decision || 'gemini-decision-1',
       prompt: res.input_sent || rawInput,
@@ -377,6 +379,7 @@ async function handleGenerate() {
       currentStep.value = 2
       window.scrollTo({ top: 0, behavior: 'smooth' })
     } else {
+      validationCheckId.value += 1
       finishConsoleEntry(token, {
         status: 'blocked',
         prompt: '',
@@ -707,6 +710,7 @@ async function handleUpscaleExport() {
           :validating="validating"
           :generating="generating"
           :validation="validation"
+          :validation-check-id="validationCheckId"
           :error-message="errorMessage"
           @validate="handleValidate"
           @generate="handleGenerate"

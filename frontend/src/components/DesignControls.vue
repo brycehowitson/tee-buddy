@@ -1,5 +1,5 @@
 <script setup>
-import { computed } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 
 const props = defineProps({
   topic: { type: String, required: true },
@@ -11,6 +11,7 @@ const props = defineProps({
   validating: { type: Boolean, default: false },
   generating: { type: Boolean, default: false },
   validation: { type: Object, default: null },
+  validationCheckId: { type: Number, default: 0 },
   errorMessage: { type: String, default: '' },
 })
 
@@ -25,6 +26,8 @@ const emit = defineEmits([
   'apply-suggestion',
 ])
 
+const verdictDialogRef = ref(null)
+
 const textWordCount = computed(() => {
   return props.shirtText.trim() ? props.shirtText.trim().split(/\s+/).length : 0
 })
@@ -34,6 +37,55 @@ function updateInkColor(index, hex) {
   next[index] = hex
   emit('update:inkColors', next)
 }
+
+// Prompt check must gate generation before spending Nano Banana 3 image tokens;
+// opens the decision verdict in the browser Top Layer via native <dialog>.showModal().
+async function openVerdictDialog() {
+  await nextTick()
+  if (verdictDialogRef.value && !verdictDialogRef.value.open) {
+    verdictDialogRef.value.showModal()
+  }
+}
+
+function closeVerdictDialog() {
+  if (verdictDialogRef.value?.open) {
+    verdictDialogRef.value.close()
+  }
+}
+
+function onBackdropClick(event) {
+  if (event.target === verdictDialogRef.value) {
+    closeVerdictDialog()
+  }
+}
+
+function handleModalGenerate() {
+  closeVerdictDialog()
+  emit('generate')
+}
+
+function handleModalApplySuggestion() {
+  closeVerdictDialog()
+  emit('apply-suggestion')
+}
+
+watch(
+  () => props.validationCheckId,
+  () => {
+    if (props.validation) {
+      openVerdictDialog()
+    }
+  }
+)
+
+watch(
+  () => props.validation,
+  (val) => {
+    if (!val) {
+      closeVerdictDialog()
+    }
+  }
+)
 </script>
 
 <template>
@@ -134,72 +186,102 @@ function updateInkColor(index, hex) {
       <div class="actions">
         <button
           type="button"
-          class="btn btn-secondary"
+          class="btn btn-primary check-it-btn"
           :disabled="validating || generating"
           @click="emit('validate')"
         >
-          {{ validating ? 'Checking...' : 'Check Prompt' }}
+          {{ validating ? 'Checking...' : generating ? 'Generating Artwork...' : 'Check It' }}
         </button>
-
-        <button
-          type="button"
-          class="btn btn-primary"
-          :disabled="validating || generating"
-          @click="emit('generate')"
-        >
-          {{ generating ? 'Generating Artwork...' : 'Generate Artwork' }}
-        </button>
-      </div>
-
-      <div
-        v-if="validation"
-        class="verdict-box"
-        :class="validation.approved ? 'verdict-ok' : 'verdict-warn'"
-        role="status"
-      >
-        <div class="verdict-top">
-          <strong>
-            {{ validation.approved ? 'Ready to Print' : 'Needs Revision Before Print' }}
-          </strong>
-          <span class="tabular verdict-score">{{ validation.score }}/10</span>
-        </div>
-        <p class="verdict-reason">{{ validation.reasoning }}</p>
-
-        <div v-if="validation.checks && Object.keys(validation.checks).length" class="metrics-row tabular">
-          <span v-for="(prob, key) in validation.checks" :key="key" class="metric-item">
-            {{ key.replace(/_/g, ' ') }}: <strong>{{ Math.round(prob * 100) }}%</strong>
-          </span>
-        </div>
-
-        <ul v-if="validation.issues?.length" class="issue-list">
-          <li v-for="(issue, i) in validation.issues" :key="i">{{ issue }}</li>
-        </ul>
-
-        <div
-          v-if="!validation.approved && (validation.suggested_topic || validation.suggested_text)"
-          class="suggestion-block"
-        >
-          <div v-if="validation.suggested_topic" class="suggestion-line">
-            <strong>Suggested subject:</strong> {{ validation.suggested_topic }}
-          </div>
-          <div v-if="validation.suggested_text" class="suggestion-line">
-            <strong>Suggested text:</strong> {{ validation.suggested_text }}
-          </div>
-          <button
-            type="button"
-            class="btn btn-secondary btn-sm"
-            style="margin-top: 10px"
-            @click="emit('apply-suggestion')"
-          >
-            Apply Suggestion
-          </button>
-        </div>
       </div>
 
       <div v-if="errorMessage" class="error-box" role="alert">
         {{ errorMessage }}
       </div>
     </div>
+
+    <dialog
+      ref="verdictDialogRef"
+      class="verdict-dialog"
+      aria-labelledby="verdict-dialog-title"
+      @click="onBackdropClick"
+    >
+      <div v-if="validation" class="dialog-sheet">
+        <div
+          class="dialog-head"
+          :class="validation.approved ? 'verdict-ok' : 'verdict-warn'"
+        >
+          <strong id="verdict-dialog-title">
+            {{ validation.approved ? 'Ready to Print' : 'Needs Revision' }}
+          </strong>
+          <span class="tabular verdict-score">{{ validation.score }}/10</span>
+        </div>
+
+        <div class="dialog-body">
+          <p class="verdict-reason">{{ validation.reasoning }}</p>
+
+          <div
+            v-if="validation.checks && Object.keys(validation.checks).length"
+            class="metrics-row tabular"
+          >
+            <span v-for="(prob, key) in validation.checks" :key="key" class="metric-item">
+              {{ key.replace(/_/g, ' ') }}: <strong>{{ Math.round(prob * 100) }}%</strong>
+            </span>
+          </div>
+
+          <ul v-if="validation.issues?.length" class="issue-list">
+            <li v-for="(issue, i) in validation.issues" :key="i">{{ issue }}</li>
+          </ul>
+
+          <div
+            v-if="!validation.approved && (validation.suggested_topic || validation.suggested_text)"
+            class="suggestion-block"
+          >
+            <div v-if="validation.suggested_topic" class="suggestion-line">
+              <strong>Suggested subject:</strong> {{ validation.suggested_topic }}
+            </div>
+            <div v-if="validation.suggested_text" class="suggestion-line">
+              <strong>Suggested text:</strong> {{ validation.suggested_text }}
+            </div>
+            <button
+              type="button"
+              class="btn btn-secondary btn-sm"
+              style="margin-top: 10px"
+              @click="handleModalApplySuggestion"
+            >
+              Apply Suggestion
+            </button>
+          </div>
+        </div>
+
+        <div class="dialog-actions">
+          <button
+            v-if="validation.approved"
+            type="button"
+            class="btn btn-secondary"
+            @click="closeVerdictDialog"
+          >
+            Revise Prompts
+          </button>
+          <button
+            v-if="validation.approved"
+            type="button"
+            class="btn btn-primary"
+            :disabled="generating"
+            @click="handleModalGenerate"
+          >
+            Generate
+          </button>
+          <button
+            v-else
+            type="button"
+            class="btn btn-primary"
+            @click="closeVerdictDialog"
+          >
+            Revise Prompts
+          </button>
+        </div>
+      </div>
+    </dialog>
   </section>
 </template>
 
@@ -379,81 +461,141 @@ textarea:focus {
 }
 
 .actions {
-  display: grid;
-  grid-template-columns: auto 1fr;
-  gap: 10px;
   padding-top: 4px;
 }
 
-@media (max-width: 480px) {
-  .actions {
-    grid-template-columns: 1fr;
+.check-it-btn {
+  width: 100%;
+}
+
+/* Native HTML <dialog> + CSS overlay Top Layer transition (no custom modal backdrop) */
+.verdict-dialog {
+  margin: auto;
+  padding: 0;
+  width: calc(100vw - 32px);
+  max-width: 480px;
+  border: 1px solid var(--rule-strong);
+  border-radius: 0;
+  background: var(--paper);
+  color: var(--ink);
+  opacity: 0;
+  transform: translateY(6px);
+  transition:
+    opacity var(--transition),
+    transform var(--transition),
+    overlay 150ms allow-discrete,
+    display 150ms allow-discrete;
+}
+
+.verdict-dialog[open] {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+@starting-style {
+  .verdict-dialog[open] {
+    opacity: 0;
+    transform: translateY(6px);
   }
 }
 
-.verdict-box {
-  padding: 14px 16px;
-  border: 1px solid;
-  font-size: 13px;
+.verdict-dialog::backdrop {
+  background: rgba(10, 10, 10, 0);
+  transition:
+    background-color var(--transition),
+    overlay 150ms allow-discrete,
+    display 150ms allow-discrete;
+}
+
+.verdict-dialog[open]::backdrop {
+  background: rgba(10, 10, 10, 0.36);
+}
+
+@starting-style {
+  .verdict-dialog[open]::backdrop {
+    background: rgba(10, 10, 10, 0);
+  }
+}
+
+.dialog-sheet {
+  display: flex;
+  flex-direction: column;
+}
+
+.dialog-head {
+  padding: 14px 20px;
+  border-bottom: 1px solid var(--rule);
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
 }
 
 .verdict-ok {
   background: var(--ok-bg);
-  border-color: var(--ok-border);
+  border-bottom-color: var(--ok-border);
   color: var(--ok-ink);
 }
 
 .verdict-warn {
   background: var(--warn-bg);
-  border-color: var(--warn-border);
+  border-bottom-color: var(--warn-border);
   color: var(--warn-ink);
-}
-
-.verdict-top {
-  display: flex;
-  justify-content: space-between;
-  align-items: baseline;
-  margin-bottom: 4px;
-  font-size: 12px;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
 }
 
 .verdict-score {
   font-weight: 800;
 }
 
+.dialog-body {
+  padding: 18px 20px;
+  font-size: 13px;
+}
+
 .verdict-reason {
   margin: 0;
   font-size: 13px;
+  line-height: 1.45;
 }
 
 .metrics-row {
   display: flex;
   flex-wrap: wrap;
   gap: 12px;
-  margin-top: 8px;
-  padding-top: 8px;
-  border-top: 1px solid rgba(0, 0, 0, 0.12);
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--rule);
   font-size: 11px;
   text-transform: capitalize;
+  color: var(--ink-secondary);
 }
 
 .issue-list {
-  margin: 8px 0 0;
+  margin: 10px 0 0;
   padding-left: 18px;
   font-size: 12px;
 }
 
 .suggestion-block {
-  margin-top: 10px;
-  padding-top: 10px;
-  border-top: 1px solid rgba(0, 0, 0, 0.14);
+  margin-top: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--rule);
+  background: var(--surface-tint);
   font-size: 12px;
 }
 
 .suggestion-line + .suggestion-line {
   margin-top: 4px;
+}
+
+.dialog-actions {
+  padding: 14px 20px 18px;
+  border-top: 1px solid var(--rule);
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
 }
 
 .error-box {
