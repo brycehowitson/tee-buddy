@@ -76,6 +76,10 @@ class PromptDecision(BaseModel):
     reasoning: str = Field(
         description="Brief 1-sentence explanation of the decision."
     )
+    input_sent: Optional[str] = Field(
+        default=None,
+        description="Exact prompt summary evaluated by the validator.",
+    )
 
 
 def run_deterministic_checks(
@@ -132,6 +136,11 @@ def run_deterministic_checks(
     if issues:
         suggested_topic = template.example_topic if (len(clean_topic) < 8 or clean_topic.lower() in _VAGUE_PLACEHOLDERS) else None
         suggested_text = " ".join(text_words[:4]).upper() if (len(text_words) > 6 or len(clean_text) > 45) else None
+        input_summary = (
+            f"Selected T-Shirt Style: {template.name}\n"
+            f"Topic / Visual Description: {clean_topic or '(empty)'}\n"
+            f"Shirt Text: {clean_text or '(none)'}"
+        )
         return PromptDecision(
             approved=False,
             score=2,
@@ -140,6 +149,7 @@ def run_deterministic_checks(
             suggested_topic=suggested_topic,
             suggested_text=suggested_text,
             reasoning="Blocked by deterministic rules before calling any AI model.",
+            input_sent=input_summary,
         )
 
     return None
@@ -184,6 +194,7 @@ def evaluate_design_prompt(
         f"Shirt Text: {shirt_text.strip() or '(none)'}"
     )
 
+    # Evaluate prompt clarity & print suitability with zero output tokens via Gemini Decision 1
     result = client.decisions.create(
         model=settings.decision_model_id,
         input=shared_input,
@@ -267,4 +278,5 @@ def evaluate_design_prompt(
             if approved
             else f"Blocked by {settings.decision_model_id} before image generation."
         ),
+        input_sent=shared_input,
     )

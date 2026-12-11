@@ -82,6 +82,8 @@ class SeparateLayersResponse(BaseModel):
     method: str
     model_used: str
     note: Optional[str] = None
+    prompt_used: Optional[str] = None
+    previous_interaction_id_used: Optional[str] = None
 
 
 class RecolorLayerRequest(BaseModel):
@@ -137,6 +139,8 @@ class UpscaleLayersResponse(BaseModel):
     height: int
     upscale_method: str
     note: Optional[str] = None
+    model_used: str = ""
+    task_config: dict = Field(default_factory=dict)
     layers: list[UpscaledLayerPayload]
 
 
@@ -179,7 +183,7 @@ def validate_prompt(req: DesignRequest) -> PromptDecision:
 
 @app.post("/api/generate", response_model=GenerateResponse)
 def generate_design(req: DesignRequest) -> GenerateResponse:
-    # Step 1: Always run the low-cost Flash-Lite decision gate before generating an image
+    # Step 1: Check the prompt with a cheap Gemini Decision 1 gate to avoid spending image tokens on weak inputs
     try:
         decision = evaluate_design_prompt(
             template_id=req.template_id,
@@ -195,7 +199,7 @@ def generate_design(req: DesignRequest) -> GenerateResponse:
             validation=decision,
         )
 
-    # Step 2: Generate stateless transparent RGBA PNG via Vertex AI Model Garden
+    # Step 2: Generate a stateless transparent RGBA graphic using Nano Banana 3
     try:
         image_result = generate_rgba_design(
             template_id=req.template_id,

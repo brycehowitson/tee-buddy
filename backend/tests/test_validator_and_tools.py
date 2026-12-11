@@ -92,6 +92,7 @@ def test_gemini_decision_1_approves_strong_prompt():
     assert decision.stage == "gemini-decision-1"
     assert decision.score == 9
     assert decision.checks["has_visual_detail"] == 0.95
+    assert decision.input_sent is not None and "ANALOG DREAMS" in decision.input_sent
     fake_client.decisions.create.assert_called_once()
     call_kwargs = fake_client.decisions.create.call_args.kwargs
     assert isinstance(call_kwargs["questions"]["prompt_quality"]["criteria"], list)
@@ -275,6 +276,7 @@ def test_separate_ink_layers_nb3_and_fallback():
         res = separate_ink_layers(base_b64, ["#FFFFFF", "#C81E1E"])
 
     assert res["method"] == "nb3_layer_decomposition"
+    assert res["prompt_used"] is not None
     assert len(res["layers"]) == 2
     assert res["layers"][0]["hex"] == "#FFFFFF"
     assert res["layers"][0]["source"] == "nb3_layer_decomposition"
@@ -401,6 +403,8 @@ def test_upscale_ink_layers_returns_aligned_upscaled_plates():
     assert res["width"] == 240
     assert res["height"] == 240
     assert res["upscale_method"] == "nb3_upscale"
+    assert res["model_used"] != ""
+    assert res["task_config"]["generation_config"] == {"image_config": {"task": "upscale"}}
     assert len(res["layers"]) == 2
     assert res["layers"][0]["filename"] == "tee-buddy-ink-1-F7F7F5.png"
     assert res["layers"][1]["filename"] == "tee-buddy-ink-2-C81E1E.png"

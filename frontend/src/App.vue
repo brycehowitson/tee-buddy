@@ -7,6 +7,7 @@ import ColorWall from './components/ColorWall.vue'
 import PreviewPanel from './components/PreviewPanel.vue'
 import RefinementPanel from './components/RefinementPanel.vue'
 import ExportPanel from './components/ExportPanel.vue'
+import AiConsole from './components/AiConsole.vue'
 import {
   fetchHealth,
   fetchTemplates,
@@ -185,6 +186,77 @@ function downloadBase64File(base64, mimeType, filename) {
   link.click()
 }
 
+let consoleSeq = 0
+const consoleOpen = ref(false)
+const consoleEntries = ref([])
+
+function formatClock() {
+  return new Date().toTimeString().slice(0, 8)
+}
+
+function startConsoleEntry(fields) {
+  const id = ++consoleSeq
+  const startedAt = performance.now()
+  consoleEntries.value.push({
+    id,
+    timestamp: formatClock(),
+    step: fields.step || 'AI',
+    title: fields.title || '',
+    model: fields.model || '',
+    endpoint: fields.endpoint || '',
+    status: 'running',
+    durationMs: null,
+    config: fields.config || '',
+    prompt: fields.prompt || '',
+    responseSummary: '',
+    error: '',
+  })
+  return { id, startedAt }
+}
+
+function finishConsoleEntry(token, patch) {
+  const durationMs = performance.now() - token.startedAt
+  consoleEntries.value = consoleEntries.value.map((entry) =>
+    entry.id === token.id ? { ...entry, ...patch, durationMs } : entry
+  )
+}
+
+function insertConsoleEntryBefore(targetId, fields) {
+  const id = ++consoleSeq
+  const entry = {
+    id,
+    timestamp: formatClock(),
+    durationMs: null,
+    config: '',
+    prompt: '',
+    responseSummary: '',
+    error: '',
+    ...fields,
+  }
+  const idx = consoleEntries.value.findIndex((item) => item.id === targetId)
+  if (idx === -1) {
+    consoleEntries.value.push(entry)
+  } else {
+    const copy = [...consoleEntries.value]
+    copy.splice(idx, 0, entry)
+    consoleEntries.value = copy
+  }
+}
+
+function formatDecisionSummary(decision) {
+  const parts = [`Score ${decision.score}/10`, `Stage: ${decision.stage}`]
+  const checks = decision.checks || {}
+  const keys = Object.keys(checks)
+  if (keys.length) {
+    const probs = keys
+      .map((k) => `${k.replace(/_/g, ' ')}=${Math.round(checks[k] * 100)}%`)
+      .join(', ')
+    parts.push(probs)
+  }
+  if (decision.reasoning) parts.push(decision.reasoning)
+  return parts.join(' · ')
+}
+
 function handleUseExample(tpl) {
   selectedTemplateId.value = tpl.id
   topic.value = tpl.example_topic
@@ -211,14 +283,31 @@ function handleApplySuggestion() {
 async function handleValidate() {
   validating.value = true
   errorMessage.value = ''
+  const rawInput = `Selected T-Shirt Style: ${activeTemplateName.value || selectedTemplateId.value}\nTopic / Visual Description: ${topic.value.trim() || '(empty)'}\nShirt Text: ${shirtText.value.trim() || '(none)'}`
+  const token = startConsoleEntry({
+    step: 'CHECK',
+    title: 'Validate Prompt Gate',
+    model: health.value?.models?.decision || 'gemini-decision-1',
+    endpoint: 'POST /api/validate',
+    config: `template=${selectedTemplateId.value}`,
+    prompt: rawInput,
+  })
   try {
-    validation.value = await validateDesignPrompt({
+    const res = await validateDesignPrompt({
       template_id: selectedTemplateId.value,
       topic: topic.value,
       shirt_text: shirtText.value,
     })
+    validation.value = res
+    finishConsoleEntry(token, {
+      model: res.stage || health.value?.models?.decision || 'gemini-decision-1',
+      prompt: res.input_sent || rawInput,
+      status: res.approved ? 'ok' : 'blocked',
+      responseSummary: formatDecisionSummary(res),
+    })
   } catch (err) {
     errorMessage.value = err.message
+    finishConsoleEntry(token, { status: 'error', error: err.message })
   } finally {
     validating.value = false
   }
@@ -227,8 +316,16 @@ async function handleValidate() {
 async function handleGenerate() {
   generating.value = true
   errorMessage.value = ''
+  const requestedInks = inkColors.value.slice(0, maxInkColors.value)
+  const token = startConsoleEntry({
+    step: 'GENERATE',
+    title: 'Generate 1K Artwork',
+    model: health.value?.models?.image || 'gemini-nano-banana-3',
+    endpoint: 'POST /api/generate',
+    config: `response_format={background:"transparent", image_size:"1K", mime_type:"image/png"} | inks=[${requestedInks.join(', ')}] | ground=${activeShirtColor.value.name} (${activeShirtColor.value.hex})`,
+    prompt: 'Evaluating decision gate and composing NB3 prompt...',
+  })
   try {
-    const requestedInks = inkColors.value.slice(0, maxInkColors.value)
     const res = await generateDesign({
       template_id: selectedTemplateId.value,
       topic: topic.value,
@@ -241,6 +338,20 @@ async function handleGenerate() {
       ink_colors: requestedInks,
     })
     validation.value = res.validation
+
+    if (res.validation) {
+      insertConsoleEntryBefore(token.id, {
+        step: 'CHECK',
+        title: 'Pre-Generation Decision Gate',
+        model: res.validation.stage || health.value?.models?.decision || 'gemini-decision-1',
+        endpoint: 'POST /api/generate (gate)',
+        status: res.validation.approved ? 'ok' : 'blocked',
+        config: `template=${selectedTemplateId.value}`,
+        prompt: res.validation.input_sent || `Topic: ${topic.value.trim()}`,
+        responseSummary: formatDecisionSummary(res.validation),
+      })
+    }
+
     if (res.approved && res.design_png_base64) {
       designPngBase64.value = res.design_png_base64
       generationInteractionId.value = res.interaction_id || ''
@@ -256,11 +367,26 @@ async function handleGenerate() {
         height: res.height,
         prompt_used: res.prompt_used,
       }
+      finishConsoleEntry(token, {
+        model: res.model_used || 'gemini-nano-banana-3',
+        status: 'ok',
+        config: `response_format={background:"transparent", image_size:"1K", mime_type:"image/png"} | inks=[${generatedInkColors.value.join(', ')}]${res.interaction_id ? ` | interaction_id=${res.interaction_id}` : ''}`,
+        prompt: res.prompt_used || '',
+        responseSummary: `${res.width}×${res.height} · ${res.native_rgba_used ? 'Native RGBA alpha' : 'Chroma stripped to RGBA'}`,
+      })
       currentStep.value = 2
       window.scrollTo({ top: 0, behavior: 'smooth' })
+    } else {
+      finishConsoleEntry(token, {
+        status: 'blocked',
+        prompt: '',
+        responseSummary:
+          'Skipped Nano Banana 3 image call — blocked by decision gate (0 image tokens spent).',
+      })
     }
   } catch (err) {
     errorMessage.value = err.message
+    finishConsoleEntry(token, { status: 'error', prompt: '', error: err.message })
   } finally {
     generating.value = false
   }
@@ -277,11 +403,17 @@ async function handleEnterRefine(destinationStep = 3) {
 
   separating.value = true
   errorMessage.value = ''
+  const inks = generatedInkColors.value.length
+    ? generatedInkColors.value
+    : inkColors.value.slice(0, maxInkColors.value)
+  const token = startConsoleEntry({
+    step: 'LAYERS',
+    title: inks.length === 1 ? 'Prepare Single Ink Layer' : `Separate ${inks.length} Ink Layers`,
+    model: health.value?.models?.image || 'gemini-nano-banana-3',
+    endpoint: 'POST /api/separate-layers',
+    config: `inks=[${inks.join(', ')}]${generationInteractionId.value ? ` | previous_interaction_id=${generationInteractionId.value}` : ''}`,
+  })
   try {
-    const inks = generatedInkColors.value.length
-      ? generatedInkColors.value
-      : inkColors.value.slice(0, maxInkColors.value)
-
     const res = await separateLayers({
       design_png_base64: designPngBase64.value,
       ink_colors: inks,
@@ -298,11 +430,21 @@ async function handleEnterRefine(destinationStep = 3) {
     layerMethod.value = res.method || ''
     layerNote.value = res.note || ''
     upscaledExport.value = null
+    finishConsoleEntry(token, {
+      model: res.model_used || 'gemini-nano-banana-3',
+      status: 'ok',
+      config: `inks=[${inks.join(', ')}] | method=${res.method}${res.previous_interaction_id_used ? ` | previous_interaction_id=${res.previous_interaction_id_used}` : ''}`,
+      prompt:
+        res.prompt_used ||
+        '1-ink design — reused generated RGBA plate directly with no extra API call.',
+      responseSummary: `Returned ${res.layers?.length || 0} registered ink layer(s) (${res.method})${res.note ? ` · ${res.note}` : ''}`,
+    })
     currentStep.value = destinationStep
     if (destinationStep === 4) previewZoom.value = 1
     window.scrollTo({ top: 0, behavior: 'smooth' })
   } catch (err) {
     errorMessage.value = err.message
+    finishConsoleEntry(token, { status: 'error', error: err.message })
   } finally {
     separating.value = false
   }
@@ -330,13 +472,19 @@ async function handleRecolorLayer(index) {
 
   recoloringIndex.value = index
   errorMessage.value = ''
+  const prevId =
+    target.interaction_id &&
+    (target.source === 'single_ink' || target.source === 'nb3_recolor')
+      ? target.interaction_id
+      : null
+  const token = startConsoleEntry({
+    step: 'RECOLOR',
+    title: `Recolor ${target.label}`,
+    model: health.value?.models?.image || 'gemini-nano-banana-3',
+    endpoint: 'POST /api/recolor-layer',
+    config: `${target.hex} -> ${nextHex} | response_format={background:"transparent", image_size:"1K"}${prevId ? ` | previous_interaction_id=${prevId}` : ' | input=isolated_plate_png'}`,
+  })
   try {
-    const prevId =
-      target.interaction_id &&
-      (target.source === 'single_ink' || target.source === 'nb3_recolor')
-        ? target.interaction_id
-        : null
-
     const res = await recolorLayer({
       layer_png_base64: target.png_base64,
       from_hex: target.hex,
@@ -362,8 +510,16 @@ async function handleRecolorLayer(index) {
           }
         : layer
     )
+    finishConsoleEntry(token, {
+      model: res.model_used || 'gemini-nano-banana-3',
+      status: 'ok',
+      config: `${target.hex} -> ${res.hex}${res.interaction_id ? ` | interaction_id=${res.interaction_id}` : ''}`,
+      prompt: res.prompt_used || '',
+      responseSummary: `${res.width}×${res.height} · ${res.native_rgba_used ? 'Native RGBA preserved' : 'Alpha restored'} · New HEX ${res.hex}`,
+    })
   } catch (err) {
     errorMessage.value = err.message
+    finishConsoleEntry(token, { status: 'error', error: err.message })
   } finally {
     recoloringIndex.value = -1
   }
@@ -385,8 +541,16 @@ async function handleUpscaleExport() {
 
   exporting.value = true
   errorMessage.value = ''
+  const layerHexes = visibleInkLayers.value.map((l) => l.hex).join(', ')
+  const token = startConsoleEntry({
+    step: 'UPSCALE',
+    title: `Upscale ${visibleInkLayers.value.length} Ink ${visibleInkLayers.value.length === 1 ? 'Layer' : 'Layers'} to ${exportResolution.value}`,
+    model: health.value?.models?.image || 'gemini-nano-banana-3',
+    endpoint: 'POST /api/upscale-layers',
+    config: `layers=[${layerHexes}] | target_size=${exportResolution.value} | task="upscale" (image-only)`,
+  })
   try {
-    upscaledExport.value = await upscaleLayers({
+    const res = await upscaleLayers({
       layers: visibleInkLayers.value.map((layer) => ({
         index: layer.index,
         label: layer.label,
@@ -395,8 +559,19 @@ async function handleUpscaleExport() {
       })),
       target_size: exportResolution.value,
     })
+    upscaledExport.value = res
+    const cfg = res.task_config || {}
+    finishConsoleEntry(token, {
+      model: res.model_used || health.value?.models?.image || 'gemini-nano-banana-3',
+      status: 'ok',
+      config: `input=${cfg.input_mode || 'image_only'} | generation_config=${JSON.stringify(cfg.generation_config || { image_config: { task: 'upscale' } })} | response_format=${JSON.stringify(cfg.response_format || { type: 'image', image_size: exportResolution.value })}`,
+      prompt:
+        'Direct upsampling (task="upscale") executed with image-only input per NB3 schema — no text prompt appended.',
+      responseSummary: `${res.layers?.length || 0} plate(s) @ ${res.width}×${res.height} via ${res.upscale_method}${res.note ? ` · ${res.note}` : ''}`,
+    })
   } catch (err) {
     errorMessage.value = err.message
+    finishConsoleEntry(token, { status: 'error', error: err.message })
   } finally {
     exporting.value = false
   }
@@ -777,12 +952,19 @@ async function handleUpscaleExport() {
         />
       </div>
     </main>
+
+    <AiConsole
+      v-model:open="consoleOpen"
+      :entries="consoleEntries"
+      @clear="consoleEntries = []"
+    />
   </div>
 </template>
 
 <style scoped>
 .studio-page {
   min-height: 100vh;
+  padding-bottom: 40px;
   display: flex;
   flex-direction: column;
   background: var(--paper);

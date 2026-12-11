@@ -503,6 +503,8 @@ def separate_ink_layers(
             "method": "single_ink",
             "model_used": settings.image_model_id,
             "note": None,
+            "prompt_used": None,
+            "previous_interaction_id_used": None,
         }
 
     raw_png_bytes = base64.b64decode(design_png_base64)
@@ -524,6 +526,7 @@ def separate_ink_layers(
 
     nb3_layers_returned = 0
     note: str | None = None
+    chained_id: str | None = None
 
     if "nano-banana-3" in settings.image_model_id:
         client = _build_image_client(use_v1beta=True)
@@ -537,15 +540,18 @@ def separate_ink_layers(
         result = None
         if interaction_id:
             try:
+                # Reuse the multi-turn NB3 interaction state so layer separation doesn't re-upload PNG bytes
                 result = client.interactions.create(
                     model=settings.image_model_id,
                     previous_interaction_id=interaction_id,
                     input=decompose_prompt,
                     response_format=response_format,
                 )
+                chained_id = interaction_id
             except Exception as exc:
                 logger.warning("NB3 previous_interaction_id decomposition retry with image payload: %s", exc)
                 result = None
+                chained_id = None
 
         if result is None:
             try:
@@ -605,6 +611,8 @@ def separate_ink_layers(
                     "method": "nb3_layer_decomposition",
                     "model_used": settings.image_model_id,
                     "note": None,
+                    "prompt_used": decompose_prompt,
+                    "previous_interaction_id_used": chained_id,
                 }
 
         note = (
@@ -632,6 +640,8 @@ def separate_ink_layers(
         "method": "color_separation_fallback",
         "model_used": settings.image_model_id,
         "note": note,
+        "prompt_used": decompose_prompt,
+        "previous_interaction_id_used": chained_id,
     }
 
 
@@ -827,6 +837,7 @@ def upscale_ink_layers(
     if not layers:
         raise ValueError("At least one visible ink layer is required to upscale.")
 
+    settings = get_settings()
     chosen_size = (target_size or "4K").upper()
     if chosen_size not in _UPSCALE_PIXEL_MAP:
         chosen_size = "4K"
@@ -888,5 +899,16 @@ def upscale_ink_layers(
         "height": out_h,
         "upscale_method": aggregate_method,
         "note": note,
+        "model_used": settings.image_model_id,
+        "task_config": {
+            "input_mode": "image_only",
+            "generation_config": {"image_config": {"task": "upscale"}},
+            "response_format": {
+                "type": "image",
+                "background": "transparent",
+                "image_size": chosen_size,
+                "mime_type": "image/png",
+            },
+        },
         "layers": plates_out,
     }
