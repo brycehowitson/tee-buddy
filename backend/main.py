@@ -275,12 +275,27 @@ def upscale_layers(req: UpscaleLayersRequest) -> UpscaleLayersResponse:
 
 # Serve built Vue 3 SPA when deployed in production (Docker / Cloud Run)
 _FRONTEND_DIST = Path(__file__).resolve().parents[1] / "frontend" / "dist"
-if _FRONTEND_DIST.is_dir():
+if (_FRONTEND_DIST / "assets").is_dir():
     app.mount("/assets", StaticFiles(directory=_FRONTEND_DIST / "assets"), name="assets")
 
-    @app.get("/{full_path:path}")
-    def serve_spa(full_path: str):
-        candidate = _FRONTEND_DIST / full_path
-        if full_path and candidate.is_file():
+
+def _resolve_spa_response(dist_dir: Path, full_path: str) -> FileResponse:
+    trimmed = full_path.lstrip("/")
+    if trimmed == "api" or trimmed.startswith("api/"):
+        raise HTTPException(status_code=404, detail="Not Found")
+    if not dist_dir.is_dir():
+        raise HTTPException(status_code=404, detail="Not Found")
+
+    dist_root = dist_dir.resolve()
+    if full_path:
+        candidate = (dist_root / full_path).resolve()
+        if not candidate.is_relative_to(dist_root):
+            raise HTTPException(status_code=404, detail="Not Found")
+        if candidate.is_file():
             return FileResponse(candidate)
-        return FileResponse(_FRONTEND_DIST / "index.html")
+    return FileResponse(dist_root / "index.html")
+
+
+@app.get("/{full_path:path}")
+def serve_spa(full_path: str) -> FileResponse:
+    return _resolve_spa_response(_FRONTEND_DIST, full_path)

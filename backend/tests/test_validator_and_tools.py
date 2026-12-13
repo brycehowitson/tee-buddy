@@ -9,11 +9,14 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
+from fastapi.testclient import TestClient
 from PIL import Image, ImageDraw
+import pytest
 
 # Ensure backend/ is importable when pytest runs from repo root
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+import main  # noqa: E402
 from tee_agent.image_service import (  # noqa: E402
     build_image_prompt,
     ensure_rgba_png,
@@ -408,3 +411,32 @@ def test_upscale_ink_layers_returns_aligned_upscaled_plates():
     assert len(res["layers"]) == 2
     assert res["layers"][0]["filename"] == "tee-buddy-ink-1-F7F7F5.png"
     assert res["layers"][1]["filename"] == "tee-buddy-ink-2-C81E1E.png"
+
+
+def test_spa_route_blocks_path_traversal_and_unknown_api_paths(tmp_path):
+    (tmp_path / "secret.txt").write_text("top-secret", encoding="utf-8")
+    dist_dir = tmp_path / "dist"
+    dist_dir.mkdir()
+    (dist_dir / "index.html").write_text("<html>SPA</html>", encoding="utf-8")
+    (dist_dir / "robots.txt").write_text("User-agent: *", encoding="utf-8")
+
+    with pytest.raises(main.HTTPException) as exc:
+        main._resolve_spa_response(dist_dir, "../secret.txt")
+    assert exc.value.status_code == 404
+
+    with patch.object(main, "_FRONTEND_DIST", dist_dir):
+        client = TestClient(main.app)
+        traversal_resp = client.get("/..%2fsecret.txt")
+        assert traversal_resp.status_code == 404
+        assert "top-secret" not in traversal_resp.text
+
+        api_resp = client.get("/api/unknown-endpoint")
+        assert api_resp.status_code == 404
+
+        file_resp = client.get("/robots.txt")
+        assert file_resp.status_code == 200
+        assert "User-agent" in file_resp.text
+
+        spa_resp = client.get("/design/preview")
+        assert spa_resp.status_code == 200
+        assert "<html>SPA</html>" in spa_resp.text
