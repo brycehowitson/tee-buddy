@@ -236,6 +236,19 @@ def _build_image_client(use_v1beta: bool) -> genai.Client:
     )
 
 
+def _snap_plate_rgb_to_hex(plate_img: Image.Image, target_hex: str) -> Image.Image:
+    """Snap RGB of every visible pixel (alpha > 0) to the exact flat spot HEX while preserving alpha."""
+    rgba = plate_img.convert("RGBA")
+    alpha = rgba.getchannel("A")
+    rgb = _hex_to_rgb(target_hex)
+    flat_plate = Image.new("RGBA", rgba.size, (*rgb, 255))
+    flat_plate.putalpha(alpha)
+    out = Image.new("RGBA", rgba.size, (0, 0, 0, 0))
+    mask = alpha.point(lambda a: 255 if a > 0 else 0, mode="1")
+    out.paste(flat_plate, (0, 0), mask)
+    return out
+
+
 def _decode_rgba_base64(png_base64: str) -> tuple[bytes, Image.Image]:
     """Strictly decode a base64-encoded image payload to raw bytes and an RGBA Pillow image."""
     raw = base64.b64decode((png_base64 or "").strip(), validate=True)
@@ -709,66 +722,76 @@ def recolor_ink_layer(
         "transparent RGBA background (alpha = 0 outside the ink) with zero spatial drift or extra elements."
     )
 
-    client = _build_image_client(use_v1beta=True)
-    response_format = {
-        "type": "image",
-        "background": "transparent",
-        "mime_type": "image/png",
-        "aspect_ratio": "1:1",
-        "image_size": chosen_size,
-    }
-
     result = None
     extracted: list[bytes] = []
-    if previous_interaction_id:
-        try:
-            result = client.interactions.create(
-                model=settings.image_model_id,
-                previous_interaction_id=previous_interaction_id,
-                input=recolor_prompt,
-                response_format=response_format,
-            )
-            extracted = _extract_images_from_interaction(result)
-            if not extracted:
-                logger.warning(
-                    "NB3 previous_interaction_id recolor returned no images; retrying with image input."
+    if "nano-banana-3" in settings.image_model_id:
+        client = _build_image_client(use_v1beta=True)
+        response_format = {
+            "type": "image",
+            "background": "transparent",
+            "mime_type": "image/png",
+            "aspect_ratio": "1:1",
+            "image_size": chosen_size,
+        }
+
+        if previous_interaction_id:
+            try:
+                result = client.interactions.create(
+                    model=settings.image_model_id,
+                    previous_interaction_id=previous_interaction_id,
+                    input=recolor_prompt,
+                    response_format=response_format,
                 )
+                extracted = _extract_images_from_interaction(result)
+                if not extracted:
+                    logger.warning(
+                        "NB3 previous_interaction_id recolor returned no images; retrying with image input."
+                    )
+                    result = None
+            except Exception as exc:
+                logger.warning("NB3 previous_interaction_id recolor fallback to image input: %s", exc)
                 result = None
-        except Exception as exc:
-            logger.warning("NB3 previous_interaction_id recolor fallback to image input: %s", exc)
-            result = None
 
-    if result is None:
-        result = client.interactions.create(
-            model=settings.image_model_id,
-            input=[
-                {
-                    "type": "image",
-                    "mime_type": "image/png",
-                    "data": layer_png_base64,
-                },
-                {
-                    "type": "text",
-                    "text": recolor_prompt,
-                },
-            ],
-            response_format=response_format,
-        )
-        extracted = _extract_images_from_interaction(result)
+        if result is None:
+            try:
+                result = client.interactions.create(
+                    model=settings.image_model_id,
+                    input=[
+                        {
+                            "type": "image",
+                            "mime_type": "image/png",
+                            "data": layer_png_base64,
+                        },
+                        {
+                            "type": "text",
+                            "text": recolor_prompt,
+                        },
+                    ],
+                    response_format=response_format,
+                )
+                extracted = _extract_images_from_interaction(result)
+            except Exception as exc:
+                logger.warning("NB3 recolor failed; falling back to flat spot fill: %s", exc)
+                result = None
+                extracted = []
 
-    if not extracted:
-        raise RuntimeError(
-            f"Model '{settings.image_model_id}' did not return recolored image bytes."
-        )
+    if extracted:
+        raw_out = Image.open(BytesIO(extracted[0]))
+        native_alpha = has_meaningful_transparency(raw_out)
+        out_img = raw_out.convert("RGBA")
+        if out_img.size != (src_w, src_h):
+            out_img = out_img.resize((src_w, src_h), Image.Resampling.LANCZOS)
+        if not native_alpha:
+            # Restore alpha from the source plate rather than corner flood-filling (which erases white ink).
+            out_img.putalpha(src_img.getchannel("A"))
+        # Snap ink pixels to the exact target spot HEX so screen plates stay flat and true to the swatch.
+        out_img = _snap_plate_rgb_to_hex(out_img, to_norm)
+        interaction_out = getattr(result, "id", None)
+    else:
+        native_alpha = has_meaningful_transparency(src_img)
+        out_img = _snap_plate_rgb_to_hex(src_img, to_norm)
+        interaction_out = None
 
-    raw_out = Image.open(BytesIO(extracted[0]))
-    native_alpha = has_meaningful_transparency(raw_out)
-    out_img = raw_out.convert("RGBA")
-    if out_img.size != (src_w, src_h):
-        out_img = out_img.resize((src_w, src_h), Image.Resampling.LANCZOS)
-    if not native_alpha:
-        # Restore alpha from the source plate rather than corner flood-filling (which erases white ink).
-        out_img.putalpha(src_img.getchannel("A"))
     buf = BytesIO()
     out_img.save(buf, format="PNG")
     png_bytes = buf.getvalue()
@@ -781,7 +804,7 @@ def recolor_ink_layer(
         "height": out_h,
         "native_rgba_used": native_alpha,
         "model_used": settings.image_model_id,
-        "interaction_id": getattr(result, "id", None),
+        "interaction_id": interaction_out,
         "prompt_used": recolor_prompt,
     }
 

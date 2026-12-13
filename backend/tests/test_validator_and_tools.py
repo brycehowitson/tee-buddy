@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+from dataclasses import replace
 import sys
 from io import BytesIO
 from pathlib import Path
@@ -17,6 +18,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import main  # noqa: E402
+from tee_agent.config import get_settings  # noqa: E402
 from tee_agent.image_service import (  # noqa: E402
     _resolve_ink_colors,
     build_image_prompt,
@@ -720,3 +722,47 @@ def test_chained_interaction_with_zero_images_retries_with_png_input():
     assert rec_res["interaction_id"] == "int_retry_rec"
     assert rec_client.interactions.create.call_count == 2
     assert isinstance(rec_client.interactions.create.call_args_list[1].kwargs["input"], list)
+
+
+def test_recolor_snaps_pixels_to_exact_hex_and_supports_non_nb3_fallback():
+    src_img = Image.new("RGBA", (60, 60), (0, 0, 0, 0))
+    ImageDraw.Draw(src_img).rectangle((15, 15, 45, 45), fill=(255, 255, 255, 255))
+    src_b64 = base64.b64encode(_make_png_bytes(src_img)).decode("ascii")
+
+    # Case 1: NB3 returns slightly off-shade RGB -> snapped to exact target HEX (46, 134, 171) while keeping alpha
+    off_shade = Image.new("RGBA", (60, 60), (0, 0, 0, 0))
+    ImageDraw.Draw(off_shade).rectangle((15, 15, 45, 45), fill=(55, 120, 180, 200))
+    fake_client = MagicMock()
+    fake_client.interactions.create.return_value = SimpleNamespace(
+        id="int_snap",
+        output_image=SimpleNamespace(data=base64.b64encode(_make_png_bytes(off_shade)).decode("ascii")),
+    )
+
+    with patch("tee_agent.image_service._build_image_client", return_value=fake_client):
+        res_nb3 = recolor_ink_layer(
+            layer_png_base64=src_b64,
+            from_hex="#FFFFFF",
+            to_hex="#2E86AB",
+        )
+
+    snapped = Image.open(BytesIO(base64.b64decode(res_nb3["layer_png_base64"])))
+    assert snapped.getpixel((0, 0)) == (0, 0, 0, 0)
+    assert snapped.getpixel((30, 30)) == (46, 134, 171, 200)
+
+    # Case 2: non-NB3 IMAGE_MODEL_ID skips interactions API and performs flat spot fill
+    non_nb3_settings = replace(get_settings(), image_model_id="gemini-2.5-flash-image")
+    with (
+        patch("tee_agent.image_service.get_settings", return_value=non_nb3_settings),
+        patch("tee_agent.image_service._build_image_client") as mock_client,
+    ):
+        res_fb = recolor_ink_layer(
+            layer_png_base64=src_b64,
+            from_hex="#FFFFFF",
+            to_hex="#2E86AB",
+        )
+
+    mock_client.assert_not_called()
+    assert res_fb["interaction_id"] is None
+    fb_img = Image.open(BytesIO(base64.b64decode(res_fb["layer_png_base64"])))
+    assert fb_img.getpixel((0, 0)) == (0, 0, 0, 0)
+    assert fb_img.getpixel((30, 30)) == (46, 134, 171, 255)
