@@ -599,3 +599,43 @@ def test_api_error_mapping_400_vs_sanitized_500():
     assert err_resp.status_code == 500
     assert "secret-proj-999" not in err_resp.text
     assert "googleapis.com" not in err_resp.text
+
+
+def test_strict_pydantic_validation_rejects_bad_hex_size_and_ink_mismatch():
+    client = TestClient(main.app)
+
+    blank_hex_resp = client.post(
+        "/api/separate-layers",
+        json={"design_png_base64": "AAAA", "ink_colors": ["", "#C81E1E"]},
+    )
+    assert blank_hex_resp.status_code == 422
+
+    bad_size_resp = client.post(
+        "/api/generate",
+        json={
+            "template_id": "retro-80s",
+            "topic": "a cruising cassette tape",
+            "image_size": "8K",
+        },
+    )
+    assert bad_size_resp.status_code == 422
+
+    bad_upscale_resp = client.post(
+        "/api/upscale-layers",
+        json={
+            "layers": [{"index": 0, "label": "Ink 1", "hex": "#F7F7F5", "png_base64": "AAAA"}],
+            "target_size": "1K",
+        },
+    )
+    assert bad_upscale_resp.status_code == 422
+
+    mismatch_resp = client.post(
+        "/api/generate",
+        json={
+            "template_id": "retro-80s",
+            "topic": "a cruising cassette tape",
+            "max_ink_colors": 2,
+            "ink_colors": ["#F7F7F5", "#C81E1E", "#E8B923"],
+        },
+    )
+    assert mismatch_resp.status_code == 422

@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import itertools
 import logging
+import re
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO
@@ -22,15 +23,14 @@ logger = logging.getLogger(__name__)
 _DEFAULT_INK_COLORS = ("#F7F7F5", "#C81E1E", "#E8B923")
 _ALLOWED_IMAGE_SIZES = {"1K", "2K", "4K"}
 _UPSCALE_PIXEL_MAP = {"2K": 2048, "4K": 4096}
+_HEX6_RE = re.compile(r"^#?[0-9A-Fa-f]{6}$")
 
 
 def _normalize_hex(hex_color: str) -> str:
-    cleaned = (hex_color or "").strip().lstrip("#").upper()
-    if len(cleaned) == 3 and all(c in "0123456789ABCDEF" for c in cleaned):
-        cleaned = "".join(c * 2 for c in cleaned)
-    if len(cleaned) != 6 or not all(c in "0123456789ABCDEF" for c in cleaned):
-        return "#FFFFFF"
-    return f"#{cleaned}"
+    raw = (hex_color or "").strip()
+    if not _HEX6_RE.match(raw):
+        raise ValueError(f"Invalid 6-digit hex color: {hex_color!r}")
+    return f"#{raw.lstrip('#').upper()}"
 
 
 def _hex_to_rgb(hex_color: str) -> tuple[int, int, int]:
@@ -39,20 +39,31 @@ def _hex_to_rgb(hex_color: str) -> tuple[int, int, int]:
 
 
 def _resolve_ink_colors(max_ink_colors: int, ink_colors: list[str] | None = None) -> list[str]:
-    """Clamp requested ink count to 1..3 and return exact normalized HEX spot colors."""
-    count = max(1, min(3, int(max_ink_colors or 2)))
-    resolved: list[str] = []
-    for raw in ink_colors or []:
-        if raw and raw.strip():
-            resolved.append(_normalize_hex(raw))
-    for fallback in _DEFAULT_INK_COLORS:
-        if len(resolved) >= count:
-            break
-        if fallback not in resolved:
-            resolved.append(fallback)
-    while len(resolved) < count:
-        resolved.append(_DEFAULT_INK_COLORS[len(resolved) % len(_DEFAULT_INK_COLORS)])
-    return resolved[:count]
+    """Validate requested ink count (1..3) and return exact normalized HEX spot colors."""
+    count = int(max_ink_colors)
+    if not (1 <= count <= 3):
+        raise ValueError("max_ink_colors must be between 1 and 3.")
+    if not ink_colors:
+        return list(_DEFAULT_INK_COLORS[:count])
+    if len(ink_colors) != count:
+        raise ValueError(
+            f"ink_colors length ({len(ink_colors)}) must match max_ink_colors ({count})."
+        )
+    return [_normalize_hex(raw) for raw in ink_colors]
+
+
+def _resolve_image_size(image_size: str, fallback: str = "1K") -> str:
+    raw = (image_size or fallback or "1K").strip().upper()
+    if raw not in _ALLOWED_IMAGE_SIZES:
+        raise ValueError(f"Invalid image_size {image_size!r}; expected one of 1K, 2K, 4K.")
+    return raw
+
+
+def _resolve_upscale_size(target_size: str) -> str:
+    raw = (target_size or "4K").strip().upper()
+    if raw not in _UPSCALE_PIXEL_MAP:
+        raise ValueError(f"Invalid target_size {target_size!r}; expected 2K or 4K.")
+    return raw
 
 
 def build_image_prompt(
@@ -316,9 +327,7 @@ def generate_rgba_design(
         raise ValueError(f"Unknown template_id: {template_id}")
 
     settings = get_settings()
-    chosen_size = (image_size or settings.image_size or "1K").upper()
-    if chosen_size not in _ALLOWED_IMAGE_SIZES:
-        chosen_size = "1K"
+    chosen_size = _resolve_image_size(image_size, settings.image_size or "1K")
 
     clean_inks = _resolve_ink_colors(max_ink_colors, ink_colors)
     use_interactions_rgba = (
@@ -518,9 +527,7 @@ def separate_ink_layers(
     base_w, base_h = base_img.size
     base_alpha = base_img.getchannel("A")
 
-    chosen_size = (image_size or settings.image_size or "1K").upper()
-    if chosen_size not in _ALLOWED_IMAGE_SIZES:
-        chosen_size = "1K"
+    chosen_size = _resolve_image_size(image_size, settings.image_size or "1K")
 
     ink_spec = ", ".join(f"Layer {i + 1}: {hx}" for i, hx in enumerate(clean_inks))
     decompose_prompt = (
@@ -674,9 +681,7 @@ def recolor_ink_layer(
     _, src_img = _decode_rgba_base64(layer_png_base64)
     src_w, src_h = src_img.size
 
-    chosen_size = (image_size or settings.image_size or "1K").upper()
-    if chosen_size not in _ALLOWED_IMAGE_SIZES:
-        chosen_size = "1K"
+    chosen_size = _resolve_image_size(image_size, settings.image_size or "1K")
 
     shirt_note = ""
     if shirt_color_name or shirt_color_hex:
@@ -771,9 +776,7 @@ def upscale_rgba_image(
 ) -> tuple[bytes, int, int, str]:
     """Direct-upscale a transparent RGBA plate to 2K or 4K via NB3 task='upscale' or Lanczos fallback."""
     settings = get_settings()
-    chosen_size = (target_size or "4K").upper()
-    if chosen_size not in _UPSCALE_PIXEL_MAP:
-        chosen_size = "4K"
+    chosen_size = _resolve_upscale_size(target_size)
     target_px = _UPSCALE_PIXEL_MAP[chosen_size]
 
     _, src_img = _decode_rgba_base64(png_base64)
@@ -853,9 +856,7 @@ def upscale_ink_layers(
         raise ValueError("At least one visible ink layer is required to upscale.")
 
     settings = get_settings()
-    chosen_size = (target_size or "4K").upper()
-    if chosen_size not in _UPSCALE_PIXEL_MAP:
-        chosen_size = "4K"
+    chosen_size = _resolve_upscale_size(target_size)
 
     with ThreadPoolExecutor(max_workers=min(3, len(layers))) as executor:
         upscaled_results = list(

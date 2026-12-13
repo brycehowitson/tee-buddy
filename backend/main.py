@@ -5,14 +5,14 @@ from __future__ import annotations
 import binascii
 import logging
 from pathlib import Path
-from typing import NoReturn, Optional
+from typing import Annotated, Literal, NoReturn, Optional
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from PIL import UnidentifiedImageError
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from tee_agent.config import get_settings
 from tee_agent.image_service import (
@@ -59,16 +59,29 @@ app.add_middleware(
 )
 
 
+HexColor = Annotated[str, Field(pattern=r"^#?[0-9A-Fa-f]{6}$")]
+ImageSize = Literal["1K", "2K", "4K"]
+UpscaleSize = Literal["2K", "4K"]
+
+
 class DesignRequest(BaseModel):
     template_id: str = Field(..., description="Selected template style ID.")
     topic: str = Field(..., description="Visual description of the shirt artwork.")
     shirt_text: str = Field(default="", description="Optional short text to render on the shirt.")
     art_direction_notes: str = Field(default="", description="Optional extra art direction.")
-    image_size: str = Field(default="", description="Optional output resolution: 1K, 2K, or 4K.")
+    image_size: Optional[ImageSize] = Field(default=None, description="Optional output resolution: 1K, 2K, or 4K.")
     shirt_color_name: str = Field(default="", description="Target garment color name (for negative-space contrast).")
-    shirt_color_hex: str = Field(default="", description="Target garment color hex (e.g., #18181b).")
+    shirt_color_hex: Optional[HexColor] = Field(default=None, description="Target garment color hex (e.g., #18181b).")
     max_ink_colors: int = Field(default=2, ge=1, le=3, description="Number of spot ink colors (1, 2, or 3).")
-    ink_colors: list[str] = Field(default_factory=list, description="Selected spot ink hex colors.")
+    ink_colors: list[HexColor] = Field(default_factory=list, max_length=3, description="Selected spot ink hex colors.")
+
+    @model_validator(mode="after")
+    def _validate_ink_color_count(self) -> "DesignRequest":
+        if self.ink_colors and len(self.ink_colors) != self.max_ink_colors:
+            raise ValueError(
+                f"len(ink_colors) ({len(self.ink_colors)}) must equal max_ink_colors ({self.max_ink_colors})."
+            )
+        return self
 
 
 class GenerateResponse(BaseModel):
@@ -86,9 +99,9 @@ class GenerateResponse(BaseModel):
 
 class SeparateLayersRequest(BaseModel):
     design_png_base64: str = Field(..., description="Base64-encoded transparent RGBA PNG artwork.")
-    ink_colors: list[str] = Field(..., min_length=1, max_length=3, description="1–3 spot ink hex colors.")
+    ink_colors: list[HexColor] = Field(..., min_length=1, max_length=3, description="1–3 spot ink hex colors.")
     interaction_id: Optional[str] = Field(default=None, description="Optional NB3 interaction ID from initial generation.")
-    image_size: str = Field(default="", description="Optional target resolution: 1K, 2K, or 4K.")
+    image_size: Optional[ImageSize] = Field(default=None, description="Optional target resolution: 1K, 2K, or 4K.")
 
 
 class InkLayerPayload(BaseModel):
@@ -111,12 +124,12 @@ class SeparateLayersResponse(BaseModel):
 
 class RecolorLayerRequest(BaseModel):
     layer_png_base64: str = Field(..., description="Base64-encoded isolated transparent ink layer PNG.")
-    from_hex: str = Field(..., description="Current ink hex color.")
-    to_hex: str = Field(..., description="Target ink hex color.")
+    from_hex: HexColor = Field(..., description="Current ink hex color.")
+    to_hex: HexColor = Field(..., description="Target ink hex color.")
     layer_label: str = Field(default="Ink 1", description="Display label for the ink layer.")
     shirt_color_name: str = Field(default="", description="Active garment color name.")
-    shirt_color_hex: str = Field(default="", description="Active garment color hex.")
-    image_size: str = Field(default="", description="Optional output resolution: 1K, 2K, or 4K.")
+    shirt_color_hex: Optional[HexColor] = Field(default=None, description="Active garment color hex.")
+    image_size: Optional[ImageSize] = Field(default=None, description="Optional output resolution: 1K, 2K, or 4K.")
     previous_interaction_id: Optional[str] = Field(
         default=None,
         description="Optional interaction ID for stateful single-plate NB3 recoloring.",
@@ -137,13 +150,13 @@ class RecolorLayerResponse(BaseModel):
 class UpscaleLayerInput(BaseModel):
     index: int
     label: str
-    hex: str
+    hex: HexColor
     png_base64: str
 
 
 class UpscaleLayersRequest(BaseModel):
     layers: list[UpscaleLayerInput] = Field(..., min_length=1, max_length=3)
-    target_size: str = Field(default="4K", description="Target NB3 upscale resolution: 2K or 4K.")
+    target_size: UpscaleSize = Field(default="4K", description="Target NB3 upscale resolution: 2K or 4K.")
 
 
 class UpscaledLayerPayload(BaseModel):
@@ -231,9 +244,9 @@ def generate_design(req: DesignRequest) -> GenerateResponse:
             topic=req.topic,
             shirt_text=req.shirt_text,
             art_direction_notes=req.art_direction_notes,
-            image_size=req.image_size,
+            image_size=req.image_size or "",
             shirt_color_name=req.shirt_color_name,
-            shirt_color_hex=req.shirt_color_hex,
+            shirt_color_hex=req.shirt_color_hex or "",
             max_ink_colors=req.max_ink_colors,
             ink_colors=req.ink_colors,
         )
@@ -261,7 +274,7 @@ def separate_layers(req: SeparateLayersRequest) -> SeparateLayersResponse:
             design_png_base64=req.design_png_base64,
             ink_colors=req.ink_colors,
             interaction_id=req.interaction_id,
-            image_size=req.image_size,
+            image_size=req.image_size or "",
         )
         return SeparateLayersResponse(**result)
     except Exception as exc:
@@ -277,8 +290,8 @@ def recolor_layer(req: RecolorLayerRequest) -> RecolorLayerResponse:
             to_hex=req.to_hex,
             layer_label=req.layer_label,
             shirt_color_name=req.shirt_color_name,
-            shirt_color_hex=req.shirt_color_hex,
-            image_size=req.image_size,
+            shirt_color_hex=req.shirt_color_hex or "",
+            image_size=req.image_size or "",
             previous_interaction_id=req.previous_interaction_id,
         )
         return RecolorLayerResponse(**result)
