@@ -32,6 +32,49 @@ const textWordCount = computed(() => {
   return props.shirtText.trim() ? props.shirtText.trim().split(/\s+/).length : 0
 })
 
+function hexToLab(hex) {
+  const clean = (hex || '').replace('#', '')
+  if (clean.length !== 6) return null
+  const [r, g, b] = [0, 2, 4].map((i) => {
+    const v = parseInt(clean.slice(i, i + 2), 16) / 255
+    return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4
+  })
+  const x = (r * 0.4124 + g * 0.3576 + b * 0.1805) / 0.95047
+  const y = r * 0.2126 + g * 0.7152 + b * 0.0722
+  const z = (r * 0.0193 + g * 0.1192 + b * 0.9505) / 1.08883
+  const f = (t) => (t > 0.008856 ? Math.cbrt(t) : 7.787 * t + 16 / 116)
+  const fx = f(x)
+  const fy = f(y)
+  const fz = f(z)
+  return [116 * fy - 16, 500 * (fx - fy), 200 * (fy - fz)]
+}
+
+function deltaE(hexA, hexB) {
+  const labA = hexToLab(hexA)
+  const labB = hexToLab(hexB)
+  if (!labA || !labB) return Infinity
+  return Math.hypot(labA[0] - labB[0], labA[1] - labB[1], labA[2] - labB[2])
+}
+
+const inkWarnings = computed(() => {
+  const warnings = []
+  const seen = new Set()
+  for (let i = 0; i < props.maxInkColors; i++) {
+    const raw = (props.inkColors[i] || '#ffffff').toUpperCase()
+    if (seen.has(raw)) {
+      warnings.push(`Duplicate ink color (${raw}) will merge into a single screen plate.`)
+    } else {
+      seen.add(raw)
+    }
+    if (props.shirtColor?.hex && deltaE(raw, props.shirtColor.hex) < 10) {
+      warnings.push(
+        `Ink ${i + 1} (${raw}) nearly matches the ${props.shirtColor.name} garment ground and will be hard to see.`
+      )
+    }
+  }
+  return warnings
+})
+
 function updateInkColor(index, hex) {
   const next = [...props.inkColors]
   next[index] = hex
@@ -181,6 +224,10 @@ watch(
             <span>Ink {{ idx }} · {{ (inkColors[idx - 1] || '#ffffff').toUpperCase() }}</span>
           </label>
         </div>
+
+        <p v-for="(warn, wIdx) in inkWarnings" :key="wIdx" class="ink-warning">
+          {{ warn }}
+        </p>
       </div>
 
       <div class="actions">
@@ -458,6 +505,16 @@ textarea:focus {
   border: 1px solid var(--rule-strong);
   background: transparent;
   cursor: pointer;
+}
+
+.ink-warning {
+  margin: 4px 0 0;
+  padding: 6px 10px;
+  border: 1px solid var(--warn-border);
+  background: var(--warn-bg);
+  color: var(--warn-ink);
+  font-size: 11px;
+  line-height: 1.4;
 }
 
 .actions {

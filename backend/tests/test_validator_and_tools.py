@@ -18,6 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import main  # noqa: E402
 from tee_agent.image_service import (  # noqa: E402
+    _resolve_ink_colors,
     build_image_prompt,
     ensure_rgba_png,
     has_meaningful_transparency,
@@ -639,3 +640,26 @@ def test_strict_pydantic_validation_rejects_bad_hex_size_and_ink_mismatch():
         },
     )
     assert mismatch_resp.status_code == 422
+
+
+def test_duplicate_ink_colors_are_deduped_without_empty_plate():
+    assert _resolve_ink_colors(2, ["#c81e1e", "#C81E1E"]) == ["#C81E1E"]
+
+    img = Image.new("RGBA", (60, 30), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
+    draw.rectangle((0, 0, 29, 29), fill=(247, 247, 245, 255))
+    draw.rectangle((30, 0, 59, 29), fill=(200, 30, 30, 255))
+    raw = _make_png_bytes(img)
+
+    layers = separate_inks_by_color(raw, ["#F7F7F5", "#C81E1E", "#C81E1E"])
+    assert [hx for hx, _ in layers] == ["#F7F7F5", "#C81E1E"]
+    for _, png_bytes in layers:
+        plate = Image.open(BytesIO(png_bytes))
+        assert plate.getchannel("A").getextrema()[1] == 255
+
+    b64 = base64.b64encode(raw).decode("ascii")
+    with patch("tee_agent.image_service._build_image_client") as mock_client:
+        single_res = separate_ink_layers(b64, ["#C81E1E", "#C81E1E"])
+    mock_client.assert_not_called()
+    assert single_res["method"] == "single_ink"
+    assert len(single_res["layers"]) == 1

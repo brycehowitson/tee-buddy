@@ -39,7 +39,7 @@ def _hex_to_rgb(hex_color: str) -> tuple[int, int, int]:
 
 
 def _resolve_ink_colors(max_ink_colors: int, ink_colors: list[str] | None = None) -> list[str]:
-    """Validate requested ink count (1..3) and return exact normalized HEX spot colors."""
+    """Validate requested ink count (1..3) and return deduplicated normalized HEX spot colors."""
     count = int(max_ink_colors)
     if not (1 <= count <= 3):
         raise ValueError("max_ink_colors must be between 1 and 3.")
@@ -49,7 +49,7 @@ def _resolve_ink_colors(max_ink_colors: int, ink_colors: list[str] | None = None
         raise ValueError(
             f"ink_colors length ({len(ink_colors)}) must match max_ink_colors ({count})."
         )
-    return [_normalize_hex(raw) for raw in ink_colors]
+    return list(dict.fromkeys(_normalize_hex(raw) for raw in ink_colors))
 
 
 def _resolve_image_size(image_size: str, fallback: str = "1K") -> str:
@@ -405,7 +405,7 @@ def generate_rgba_design(
 
 def separate_inks_by_color(raw_png_bytes: bytes, ink_colors: list[str]) -> list[tuple[str, bytes]]:
     """Fast C-accelerated Pillow fallback: split an RGBA graphic into 1–3 spot ink PNG layers."""
-    clean_inks = [_normalize_hex(c) for c in ink_colors][:3]
+    clean_inks = list(dict.fromkeys(_normalize_hex(c) for c in ink_colors))[:3]
     if not clean_inks:
         clean_inks = [_DEFAULT_INK_COLORS[0]]
 
