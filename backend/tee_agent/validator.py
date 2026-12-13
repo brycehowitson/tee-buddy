@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+from functools import lru_cache
 import re
 from typing import Any, Optional
 
@@ -221,18 +222,15 @@ def _build_decisions_client() -> genai.Client:
     )
 
 
-def evaluate_design_prompt(
+@lru_cache(maxsize=128)
+def _evaluate_design_prompt_cached(
+    decision_model_id: str,
     template_id: str,
     topic: str,
-    shirt_text: str = "",
-    art_direction_notes: str = "",
+    shirt_text: str,
+    art_direction_notes: str,
 ) -> PromptDecision:
-    """Run deterministic checks first, then Gemini Decision 1 for semantic validation."""
-    det_result = run_deterministic_checks(template_id, topic, shirt_text, art_direction_notes)
-    if det_result is not None:
-        return det_result
-
-    settings = get_settings()
+    """Cache Gemini Decision 1 verdicts in memory so Check It -> Generate doesn't double-bill."""
     template = get_template(template_id)
     assert template is not None
 
@@ -240,14 +238,14 @@ def evaluate_design_prompt(
 
     shared_input = (
         f"Selected T-Shirt Style: {template.name} ({template.tagline})\n"
-        f"Topic / Visual Description: {topic.strip()}\n"
-        f"Shirt Text: {shirt_text.strip() or '(none)'}\n"
-        f"Art Direction Notes: {art_direction_notes.strip() or '(none)'}"
+        f"Topic / Visual Description: {topic}\n"
+        f"Shirt Text: {shirt_text or '(none)'}\n"
+        f"Art Direction Notes: {art_direction_notes or '(none)'}"
     )
 
     # Evaluate prompt clarity & print suitability with zero output tokens via Gemini Decision 1
     result = client.decisions.create(
-        model=settings.decision_model_id,
+        model=decision_model_id,
         input=shared_input,
         questions={
             "has_visual_detail": {
@@ -310,7 +308,7 @@ def evaluate_design_prompt(
     return PromptDecision(
         approved=approved,
         score=scaled_score,
-        stage=settings.decision_model_id,
+        stage=decision_model_id,
         issues=issues,
         checks={
             "has_visual_detail": round(visual_prob, 2),
@@ -320,9 +318,36 @@ def evaluate_design_prompt(
         suggested_topic=None if approved else template.example_topic,
         suggested_text=None if approved else template.example_text,
         reasoning=(
-            f"Approved by {settings.decision_model_id} (zero output tokens)."
+            f"Approved by {decision_model_id} (zero output tokens)."
             if approved
-            else f"Blocked by {settings.decision_model_id} before image generation."
+            else f"Blocked by {decision_model_id} before image generation."
         ),
         input_sent=shared_input,
     )
+
+
+def clear_decision_cache() -> None:
+    """Clear the in-memory prompt decision LRU cache."""
+    _evaluate_design_prompt_cached.cache_clear()
+
+
+def evaluate_design_prompt(
+    template_id: str,
+    topic: str,
+    shirt_text: str = "",
+    art_direction_notes: str = "",
+) -> PromptDecision:
+    """Run deterministic checks first, then Gemini Decision 1 for semantic validation."""
+    det_result = run_deterministic_checks(template_id, topic, shirt_text, art_direction_notes)
+    if det_result is not None:
+        return det_result
+
+    settings = get_settings()
+    cached = _evaluate_design_prompt_cached(
+        settings.decision_model_id,
+        template_id,
+        topic.strip(),
+        shirt_text.strip(),
+        art_direction_notes.strip(),
+    )
+    return cached.model_copy(deep=True)

@@ -31,7 +31,18 @@ from tee_agent.image_service import (  # noqa: E402
     upscale_rgba_image,
 )
 from tee_agent.templates import get_template, list_templates  # noqa: E402
-from tee_agent.validator import evaluate_design_prompt, run_deterministic_checks  # noqa: E402
+from tee_agent.validator import (  # noqa: E402
+    clear_decision_cache,
+    evaluate_design_prompt,
+    run_deterministic_checks,
+)
+
+
+@pytest.fixture(autouse=True)
+def _reset_decision_cache():
+    clear_decision_cache()
+    yield
+    clear_decision_cache()
 
 
 def test_templates_loaded():
@@ -902,3 +913,32 @@ def test_deterministic_supports_unicode_and_cjk_prompts():
     punct_only = run_deterministic_checks("retro-80s", "---", "")
     assert punct_only is not None
     assert punct_only.approved is False
+
+
+def test_evaluate_design_prompt_lru_cache_deduplicates_validate_and_generate():
+    fake_result = SimpleNamespace(
+        answers={
+            "has_visual_detail": SimpleNamespace(noul=0.95),
+            "fits_apparel_print": SimpleNamespace(noul=0.92),
+            "safe_and_original": SimpleNamespace(noul=0.99),
+            "prompt_quality": SimpleNamespace(score=3.5),
+        }
+    )
+    fake_client = MagicMock()
+    fake_client.decisions.create.return_value = fake_result
+
+    with patch("tee_agent.validator._build_decisions_client", return_value=fake_client):
+        first = evaluate_design_prompt("retro-80s", "a neon cassette tape on a beach", "ANALOG", "halftone")
+        second = evaluate_design_prompt("retro-80s", " a neon cassette tape on a beach ", "ANALOG", "halftone")
+        assert fake_client.decisions.create.call_count == 1
+        assert first.score == second.score
+
+        # Mutating returned copy must not poison cached value
+        first.issues.append("mutated")
+        third = evaluate_design_prompt("retro-80s", "a neon cassette tape on a beach", "ANALOG", "halftone")
+        assert third.issues == []
+        assert fake_client.decisions.create.call_count == 1
+
+        # Changing art_direction_notes produces a new Decision API evaluation
+        evaluate_design_prompt("retro-80s", "a neon cassette tape on a beach", "ANALOG", "distressed print")
+        assert fake_client.decisions.create.call_count == 2
