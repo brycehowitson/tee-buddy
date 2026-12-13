@@ -70,16 +70,18 @@ const methodLabel = computed(() => {
         <button
           type="button"
           class="btn full-btn"
-          :class="upscaledExport ? 'btn-secondary' : 'btn-primary'"
+          :class="upscaledExport && !upscaledExport.partial ? 'btn-secondary' : 'btn-primary'"
           :disabled="!visibleLayers.length || busy"
           @click="emit('upscale')"
         >
           {{
             exporting
               ? 'Upscaling via NB3...'
-              : upscaledExport
-                ? 'Re-Upscale Layers (NB3)'
-                : 'Upscale Ink Layers (NB3)'
+              : upscaledExport?.partial
+                ? 'Retry Remaining Layers (NB3)'
+                : upscaledExport
+                  ? 'Re-Upscale Layers (NB3)'
+                  : 'Upscale Ink Layers (NB3)'
           }}
         </button>
 
@@ -108,7 +110,7 @@ const methodLabel = computed(() => {
         <div class="ink-section">
           <div class="file-group-label">Separate Ink Colors (Transparent PNG)</div>
 
-          <p v-if="!upscaledExport" class="upscale-hint">
+          <p v-if="!upscaledExport?.layers?.length" class="upscale-hint">
             Upscale above to download high-res separate ink PNGs.
           </p>
 

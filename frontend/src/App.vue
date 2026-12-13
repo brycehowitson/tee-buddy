@@ -547,16 +547,50 @@ async function handleUpscaleExport() {
     png_base64: layer.png_base64,
   }))
 
-  const collectedLayers = []
-  const methodsUsed = new Set()
-  let outW = 0
-  let outH = 0
-  let lastNote = ''
+  const existingPartial =
+    upscaledExport.value?.partial && upscaledExport.value.target_size === exportResolution.value
+      ? upscaledExport.value
+      : null
+  const completedByIndex = new Map(
+    (existingPartial?.layers || []).map((layer) => [layer.index, layer])
+  )
+  const methodsByIndex = { ...(existingPartial?.methods_by_index || {}) }
+  let outW = existingPartial?.width || 0
+  let outH = existingPartial?.height || 0
+  let lastNote = existingPartial?.last_note || ''
+
+  function buildUpscaledState(isPartial) {
+    const orderedLayers = layersToUpscale
+      .map((layer) => completedByIndex.get(layer.index))
+      .filter(Boolean)
+    const methods = new Set(Object.values(methodsByIndex))
+    let aggregateMethod = 'lanczos_fallback'
+    if (methods.size === 1 && methods.has('nb3_upscale')) {
+      aggregateMethod = 'nb3_upscale'
+    } else if (methods.has('nb3_upscale')) {
+      aggregateMethod = 'mixed'
+    }
+    return {
+      target_size: exportResolution.value,
+      width: outW,
+      height: outH,
+      upscale_method: aggregateMethod,
+      partial: isPartial,
+      methods_by_index: { ...methodsByIndex },
+      last_note: lastNote,
+      note: isPartial
+        ? `Completed ${orderedLayers.length} of ${layersToUpscale.length} ink layers. Retry to finish remaining plates.`
+        : lastNote || null,
+      layers: orderedLayers,
+    }
+  }
 
   // Send one visible plate per request so 4K RGBA payloads stay comfortably under Cloud Run's 32 MiB limit
   try {
     for (let i = 0; i < layersToUpscale.length; i++) {
       const layer = layersToUpscale[i]
+      if (completedByIndex.has(layer.index)) continue
+
       exportingProgress.value = `Upscaling ${layer.label} (${i + 1}/${layersToUpscale.length}) to ${exportResolution.value} via Nano Banana 3...`
 
       const token = startConsoleEntry({
@@ -574,10 +608,10 @@ async function handleUpscaleExport() {
         })
 
         if (res.layers?.length) {
-          collectedLayers.push(res.layers[0])
+          completedByIndex.set(layer.index, res.layers[0])
         }
         if (res.upscale_method) {
-          methodsUsed.add(res.upscale_method)
+          methodsByIndex[layer.index] = res.upscale_method
         }
         outW = res.width || outW
         outH = res.height || outH
@@ -596,27 +630,15 @@ async function handleUpscaleExport() {
         })
       } catch (err) {
         finishConsoleEntry(token, { status: 'error', error: err.message })
-        throw err
+        if (completedByIndex.size > 0) {
+          upscaledExport.value = buildUpscaledState(true)
+        }
+        errorMessage.value = `Failed upscaling ${layer.label} (${i + 1}/${layersToUpscale.length}): ${err.message}`
+        return
       }
     }
 
-    let aggregateMethod = 'lanczos_fallback'
-    if (methodsUsed.size === 1 && methodsUsed.has('nb3_upscale')) {
-      aggregateMethod = 'nb3_upscale'
-    } else if (methodsUsed.has('nb3_upscale')) {
-      aggregateMethod = 'mixed'
-    }
-
-    upscaledExport.value = {
-      target_size: exportResolution.value,
-      width: outW,
-      height: outH,
-      upscale_method: aggregateMethod,
-      note: lastNote || null,
-      layers: collectedLayers,
-    }
-  } catch (err) {
-    errorMessage.value = err.message
+    upscaledExport.value = buildUpscaledState(false)
   } finally {
     exporting.value = false
     exportingProgress.value = ''
