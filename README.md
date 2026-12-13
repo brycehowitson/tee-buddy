@@ -129,3 +129,76 @@ Where the main pieces live:
 - `frontend/src/App.vue`: four-step workflow state and AI Stream console logging
 - `frontend/src/components/ShirtCanvas.vue`: layered t-shirt `<canvas>` compositor (converts the grayscale `shirt-white.png` matte to alpha on load)
 - `frontend/src/components/AiConsole.vue`: collapsible bottom instruction stream drawer
+
+## Deploying to Cloud Run
+
+Local runs still use your `.env` file. For Cloud Run, `.gcloudignore` and `.dockerignore` keep `.env` out of the build upload, and `GEMINI_API_KEY` comes from Secret Manager instead.
+
+### 1. Store your API key in Secret Manager
+
+Enable Secret Manager, create the `gemini-api-key` secret, and let the Cloud Run runtime service account read it:
+
+```bash
+gcloud services enable secretmanager.googleapis.com --project tee-buddy-517103
+
+printf '%s' "your-ai-studio-api-key" | gcloud secrets create gemini-api-key \
+  --data-file=- \
+  --project tee-buddy-517103
+
+PROJECT_NUMBER=$(gcloud projects describe tee-buddy-517103 --format='value(projectNumber)')
+
+gcloud secrets add-iam-policy-binding gemini-api-key \
+  --member="serviceAccount:${PROJECT_NUMBER}-compute@developer.gserviceaccount.com" \
+  --role="roles/secretmanager.secretAccessor" \
+  --project tee-buddy-517103
+```
+
+If you plan to run without `GEMINI_API_KEY` and call Vertex AI models directly, grant `roles/aiplatform.user` to that same service account.
+
+### 2. Deploy locked down by default
+
+Deploying with `--no-allow-unauthenticated` keeps anyone off your billing quota until you decide to share the URL:
+
+```bash
+gcloud run deploy tee-buddy \
+  --source . \
+  --project tee-buddy-517103 \
+  --region us-central1 \
+  --memory 2Gi \
+  --cpu 2 \
+  --timeout 180 \
+  --max-instances 2 \
+  --set-env-vars "GOOGLE_CLOUD_PROJECT=tee-buddy-517103,GOOGLE_CLOUD_REGION=us-central1,DECISION_MODEL_ID=gemini-decision-1,IMAGE_MODEL_ID=gemini-nano-banana-3,IMAGE_SIZE=1K,IMAGE_NATIVE_RGBA=true" \
+  --set-secrets "GEMINI_API_KEY=gemini-api-key:latest" \
+  --no-allow-unauthenticated
+```
+
+The `2Gi` memory limit gives Pillow enough headroom when aligning upscaled `4K` RGBA plates concurrently.
+
+### 3. Open for yourself or turn public access on for a demo
+
+To view the private Cloud Run service locally through your Google credentials without opening it to the internet:
+
+```bash
+gcloud run services proxy tee-buddy --project tee-buddy-517103 --region us-central1
+```
+
+Then open `http://localhost:8080`.
+
+If you want to demo the public Cloud Run URL live, turn on unauthenticated access right before the demo and lock it back down right after:
+
+```bash
+# Turn public access on before a demo
+gcloud run services add-iam-policy-binding tee-buddy \
+  --project tee-buddy-517103 \
+  --region us-central1 \
+  --member="allUsers" \
+  --role="roles/run.invoker"
+
+# Turn public access off after the demo
+gcloud run services remove-iam-policy-binding tee-buddy \
+  --project tee-buddy-517103 \
+  --region us-central1 \
+  --member="allUsers" \
+  --role="roles/run.invoker"
+```

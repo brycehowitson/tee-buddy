@@ -1,0 +1,29 @@
+.git
+.gitignore
+.DS_Store
+.vscode/
+.idea/
+
+# Keep local secrets and service keys out of Cloud Build uploads
+.env
+.env.*
+!.env.example
+*.key.json
+
+# Python virtualenvs, tests, and caches
+backend/.venv/
+backend/venv/
+backend/tests/
+**/__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Local Node artifacts (rebuilt fresh inside Cloud Build)
+frontend/node_modules/
+frontend/dist/
+
+# Project docs not needed at runtime
+README.md
+PLAN.md
+DESIGN.md
+AGENTS.md

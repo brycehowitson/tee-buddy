@@ -8,9 +8,9 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-# Load .env from repo root if present
+# Local dev reads .env; Cloud Run injects GEMINI_API_KEY via Secret Manager env vars (override=False keeps injected secrets intact)
 _ROOT_ENV = Path(__file__).resolve().parents[2] / ".env"
-load_dotenv(_ROOT_ENV)
+load_dotenv(_ROOT_ENV, override=False)
 
 
 @dataclass(frozen=True)
