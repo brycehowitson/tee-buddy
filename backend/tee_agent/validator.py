@@ -86,6 +86,7 @@ def run_deterministic_checks(
     template_id: str,
     topic: str,
     shirt_text: str = "",
+    art_direction_notes: str = "",
 ) -> PromptDecision | None:
     """Zero-cost deterministic validation. Returns a blocking PromptDecision on failure, or None if passed."""
     template = get_template(template_id)
@@ -101,6 +102,7 @@ def run_deterministic_checks(
     issues: list[str] = []
     clean_topic = " ".join(topic.strip().split())
     clean_text = " ".join(shirt_text.strip().split())
+    clean_notes = " ".join(art_direction_notes.strip().split())
     topic_words = [w for w in clean_topic.split(" ") if w]
     text_words = [w for w in clean_text.split(" ") if w]
 
@@ -120,8 +122,13 @@ def run_deterministic_checks(
             f"Topic is too long ({len(clean_topic)} characters). Keep it concise (under 350 characters) for clean artwork."
         )
 
-    if _URL_RE.search(clean_topic) or _URL_RE.search(clean_text):
-        issues.append("Remove URLs from the topic or shirt text.")
+    if len(clean_notes) > 250:
+        issues.append(
+            f"Art direction notes are too long ({len(clean_notes)} characters). Keep notes under 250 characters."
+        )
+
+    if _URL_RE.search(clean_topic) or _URL_RE.search(clean_text) or _URL_RE.search(clean_notes):
+        issues.append("Remove URLs from the topic, shirt text, or art notes.")
 
     # Shirt text checks
     if "\n" in shirt_text.strip() and len(shirt_text.strip().splitlines()) > 2:
@@ -139,7 +146,8 @@ def run_deterministic_checks(
         input_summary = (
             f"Selected T-Shirt Style: {template.name}\n"
             f"Topic / Visual Description: {clean_topic or '(empty)'}\n"
-            f"Shirt Text: {clean_text or '(none)'}"
+            f"Shirt Text: {clean_text or '(none)'}\n"
+            f"Art Direction Notes: {clean_notes or '(none)'}"
         )
         return PromptDecision(
             approved=False,
@@ -176,9 +184,10 @@ def evaluate_design_prompt(
     template_id: str,
     topic: str,
     shirt_text: str = "",
+    art_direction_notes: str = "",
 ) -> PromptDecision:
     """Run deterministic checks first, then Gemini Decision 1 for semantic validation."""
-    det_result = run_deterministic_checks(template_id, topic, shirt_text)
+    det_result = run_deterministic_checks(template_id, topic, shirt_text, art_direction_notes)
     if det_result is not None:
         return det_result
 
@@ -191,7 +200,8 @@ def evaluate_design_prompt(
     shared_input = (
         f"Selected T-Shirt Style: {template.name} ({template.tagline})\n"
         f"Topic / Visual Description: {topic.strip()}\n"
-        f"Shirt Text: {shirt_text.strip() or '(none)'}"
+        f"Shirt Text: {shirt_text.strip() or '(none)'}\n"
+        f"Art Direction Notes: {art_direction_notes.strip() or '(none)'}"
     )
 
     # Evaluate prompt clarity & print suitability with zero output tokens via Gemini Decision 1

@@ -440,3 +440,48 @@ def test_spa_route_blocks_path_traversal_and_unknown_api_paths(tmp_path):
         spa_resp = client.get("/design/preview")
         assert spa_resp.status_code == 200
         assert "<html>SPA</html>" in spa_resp.text
+
+
+def test_decision_gate_includes_and_validates_art_direction_notes():
+    url_res = run_deterministic_checks(
+        "retro-80s",
+        "a neon cassette tape on a beach",
+        "",
+        "see https://evil.example",
+    )
+    assert url_res is not None
+    assert url_res.approved is False
+
+    long_notes_res = run_deterministic_checks(
+        "retro-80s",
+        "a neon cassette tape on a beach",
+        "",
+        "x" * 260,
+    )
+    assert long_notes_res is not None
+    assert long_notes_res.approved is False
+
+    fake_result = SimpleNamespace(
+        answers={
+            "has_visual_detail": SimpleNamespace(noul=0.95),
+            "fits_apparel_print": SimpleNamespace(noul=0.91),
+            "safe_and_original": SimpleNamespace(noul=0.98),
+            "prompt_quality": SimpleNamespace(score=3.5),
+        }
+    )
+    fake_client = MagicMock()
+    fake_client.decisions.create.return_value = fake_result
+
+    with patch("tee_agent.validator._build_decisions_client", return_value=fake_client):
+        decision = evaluate_design_prompt(
+            template_id="retro-80s",
+            topic="a neon cassette tape on a beach",
+            shirt_text="ANALOG",
+            art_direction_notes="halftone distress",
+        )
+
+    assert decision.approved is True
+    assert decision.input_sent is not None
+    assert "Art Direction Notes: halftone distress" in decision.input_sent
+    call_kwargs = fake_client.decisions.create.call_args.kwargs
+    assert "Art Direction Notes: halftone distress" in call_kwargs["input"]

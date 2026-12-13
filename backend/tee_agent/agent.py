@@ -33,18 +33,25 @@ def get_template_details(template_id: str) -> dict:
     }
 
 
-def validate_design_prompt(template_id: str, topic: str, shirt_text: str = "") -> dict:
+def validate_design_prompt(
+    template_id: str,
+    topic: str,
+    shirt_text: str = "",
+    art_direction_notes: str = "",
+) -> dict:
     """Run the fast Gemini Flash-Lite decision gate before spending credits on image generation.
 
     Args:
         template_id: The selected design template ID.
         topic: The user's visual description or topic for the t-shirt artwork.
         shirt_text: Optional short text to include on the t-shirt graphic.
+        art_direction_notes: Optional extra art direction passed to image generation.
     """
     decision = evaluate_design_prompt(
         template_id=template_id,
         topic=topic,
         shirt_text=shirt_text,
+        art_direction_notes=art_direction_notes,
     )
     return decision.model_dump()
 

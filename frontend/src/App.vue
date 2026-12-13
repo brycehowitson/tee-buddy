@@ -285,7 +285,7 @@ function handleApplySuggestion() {
 async function handleValidate() {
   validating.value = true
   errorMessage.value = ''
-  const rawInput = `Selected T-Shirt Style: ${activeTemplateName.value || selectedTemplateId.value}\nTopic / Visual Description: ${topic.value.trim() || '(empty)'}\nShirt Text: ${shirtText.value.trim() || '(none)'}`
+  const rawInput = `Selected T-Shirt Style: ${activeTemplateName.value || selectedTemplateId.value}\nTopic / Visual Description: ${topic.value.trim() || '(empty)'}\nShirt Text: ${shirtText.value.trim() || '(none)'}\nArt Direction Notes: ${artNotes.value.trim() || '(none)'}`
   const token = startConsoleEntry({
     step: 'CHECK',
     title: 'Validate Prompt Gate',
@@ -299,6 +299,7 @@ async function handleValidate() {
       template_id: selectedTemplateId.value,
       topic: topic.value,
       shirt_text: shirtText.value,
+      art_direction_notes: artNotes.value,
     })
     validation.value = res
     validationCheckId.value += 1

@@ -176,6 +176,7 @@ def validate_prompt(req: DesignRequest) -> PromptDecision:
             template_id=req.template_id,
             topic=req.topic,
             shirt_text=req.shirt_text,
+            art_direction_notes=req.art_direction_notes,
         )
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Prompt validation failed: {exc}") from exc
@@ -189,6 +190,7 @@ def generate_design(req: DesignRequest) -> GenerateResponse:
             template_id=req.template_id,
             topic=req.topic,
             shirt_text=req.shirt_text,
+            art_direction_notes=req.art_direction_notes,
         )
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Decision gate error: {exc}") from exc
