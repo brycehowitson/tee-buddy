@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import TemplateSelector from './components/TemplateSelector.vue'
 import DesignControls from './components/DesignControls.vue'
 import ShirtCanvas from './components/ShirtCanvas.vue'
@@ -381,13 +381,18 @@ async function handleGenerate() {
       currentStep.value = 2
       window.scrollTo({ top: 0, behavior: 'smooth' })
     } else {
-      validationCheckId.value += 1
       finishConsoleEntry(token, {
         status: 'blocked',
         prompt: '',
         responseSummary:
           'Skipped Nano Banana 3 image call — blocked by decision gate (0 image tokens spent).',
       })
+      if (currentStep.value !== 1) {
+        currentStep.value = 1
+        window.scrollTo({ top: 0, behavior: 'smooth' })
+        await nextTick()
+      }
+      validationCheckId.value += 1
     }
   } catch (err) {
     errorMessage.value = err.message
