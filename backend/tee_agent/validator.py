@@ -34,7 +34,10 @@ _VAGUE_PLACEHOLDERS = {
 }
 
 _URL_RE = re.compile(r"https?://|www\.", re.IGNORECASE)
-_ALNUM_RE = re.compile(r"[A-Za-z0-9]")
+_NON_SPACED_SCRIPT_RE = re.compile(
+    r"[\u0e00-\u109f\u1780-\u17ff\u3040-\u30ff\u31f0-\u31ff\u3400-\u4dbf"
+    r"\u4e00-\u9fff\uac00-\ud7af\uf900-\ufaff\uff66-\uff9f\U00020000-\U0002ebef]"
+)
 
 # Calibrated probability thresholds for Gemini Decision 1 (`noul` returns 0.01..0.99)
 _VISUAL_DETAIL_THRESHOLD = 0.60
@@ -137,15 +140,21 @@ def run_deterministic_checks(
     clean_notes = " ".join(art_direction_notes.strip().split())
     topic_words = [w for w in clean_topic.split(" ") if w]
     text_words = [w for w in clean_text.split(" ") if w]
+    has_non_spaced = bool(_NON_SPACED_SCRIPT_RE.search(clean_topic))
+    is_too_short = (
+        len(clean_topic) < 4
+        if has_non_spaced
+        else (len(clean_topic) < 8 or len(topic_words) < 2)
+    )
 
     # Topic checks
-    if not clean_topic or not _ALNUM_RE.search(clean_topic):
+    if not clean_topic or not any(ch.isalnum() for ch in clean_topic):
         issues.append("Topic cannot be empty. Describe a concrete visual subject for the shirt.")
     elif clean_topic.lower() in _VAGUE_PLACEHOLDERS:
         issues.append(
             f'"{clean_topic}" is too generic. Describe a specific visual subject, setting, or object.'
         )
-    elif len(clean_topic) < 8 or len(topic_words) < 2:
+    elif is_too_short:
         issues.append(
             "Topic is too short. Use at least 2 words describing a concrete visual subject (e.g., 'surfing red panda')."
         )
@@ -173,7 +182,7 @@ def run_deterministic_checks(
         )
 
     if issues:
-        suggested_topic = template.example_topic if (len(clean_topic) < 8 or clean_topic.lower() in _VAGUE_PLACEHOLDERS) else None
+        suggested_topic = template.example_topic if (is_too_short or clean_topic.lower() in _VAGUE_PLACEHOLDERS) else None
         suggested_text = " ".join(text_words[:4]).upper() if (len(text_words) > 6 or len(clean_text) > 45) else None
         input_summary = (
             f"Selected T-Shirt Style: {template.name}\n"

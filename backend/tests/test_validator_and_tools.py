@@ -888,3 +888,17 @@ def test_validator_defensive_parsing_and_score_bounds():
         "a retro robot pouring morning espresso",
     )
     assert high_bound.score == 10
+
+
+def test_deterministic_supports_unicode_and_cjk_prompts():
+    assert run_deterministic_checks("woodblock-print", "サーフィンするレッサーパンダ", "") is None
+    assert run_deterministic_checks("woodblock-print", "冲浪的小熊猫", "") is None
+    assert run_deterministic_checks("retro-80s", "кот серфер на волне", "") is None
+
+    too_short_cjk = run_deterministic_checks("woodblock-print", "猫", "")
+    assert too_short_cjk is not None
+    assert too_short_cjk.approved is False
+
+    punct_only = run_deterministic_checks("retro-80s", "---", "")
+    assert punct_only is not None
+    assert punct_only.approved is False
