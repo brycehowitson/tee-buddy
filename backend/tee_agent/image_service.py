@@ -15,7 +15,7 @@ from google import genai
 from google.genai import types
 from PIL import Image, ImageChops
 
-from .config import get_settings
+from .config import build_genai_client, get_settings
 from .templates import DesignTemplate, get_template
 
 logger = logging.getLogger(__name__)
@@ -220,20 +220,7 @@ def ensure_rgba_png(raw_image_bytes: bytes) -> tuple[bytes, int, int, bool]:
 
 
 def _build_image_client(use_v1beta: bool) -> genai.Client:
-    settings = get_settings()
-    http_opts = {"api_version": "v1beta"} if use_v1beta else None
-    if settings.gemini_api_key and "nano-banana" in settings.image_model_id:
-        return genai.Client(
-            vertexai=False,
-            api_key=settings.gemini_api_key,
-            http_options=http_opts,
-        )
-    return genai.Client(
-        vertexai=True,
-        project=settings.project_id,
-        location=settings.region,
-        http_options=http_opts,
-    )
+    return build_genai_client(use_v1beta=use_v1beta)
 
 
 def _snap_plate_rgb_to_hex(plate_img: Image.Image, target_hex: str) -> Image.Image:

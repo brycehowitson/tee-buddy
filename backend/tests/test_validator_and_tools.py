@@ -18,8 +18,9 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import main  # noqa: E402
-from tee_agent.config import get_settings  # noqa: E402
+from tee_agent.config import Settings, get_settings  # noqa: E402
 from tee_agent.image_service import (  # noqa: E402
+    _build_image_client,
     _resolve_ink_colors,
     build_image_prompt,
     ensure_rgba_png,
@@ -32,6 +33,7 @@ from tee_agent.image_service import (  # noqa: E402
 )
 from tee_agent.templates import get_template, list_templates  # noqa: E402
 from tee_agent.validator import (  # noqa: E402
+    _build_decisions_client,
     clear_decision_cache,
     evaluate_design_prompt,
     run_deterministic_checks,
@@ -942,3 +944,51 @@ def test_evaluate_design_prompt_lru_cache_deduplicates_validate_and_generate():
         # Changing art_direction_notes produces a new Decision API evaluation
         evaluate_design_prompt("retro-80s", "a neon cassette tape on a beach", "ANALOG", "distressed print")
         assert fake_client.decisions.create.call_count == 2
+
+
+def test_genai_client_routing_consistent_for_api_key_and_vertex():
+    api_key_settings = Settings(
+        project_id="",
+        region="us-central1",
+        decision_model_id="gemini-decision-1",
+        gemini_api_key="key-123",
+        agent_model_id="gemini-2.5-flash",
+        image_model_id="gemini-2.5-flash-image",
+        image_size="1K",
+        image_native_rgba=True,
+    )
+    with (
+        patch("tee_agent.config.get_settings", return_value=api_key_settings),
+        patch("tee_agent.config.genai.Client") as mock_client,
+    ):
+        _build_decisions_client()
+        _build_image_client(use_v1beta=False)
+
+    assert mock_client.call_count == 2
+    assert mock_client.call_args_list[0].kwargs == {
+        "vertexai": False,
+        "api_key": "key-123",
+        "http_options": {"api_version": "v1beta"},
+    }
+    assert mock_client.call_args_list[1].kwargs == {
+        "vertexai": False,
+        "api_key": "key-123",
+        "http_options": None,
+    }
+
+    vertex_settings = replace(api_key_settings, gemini_api_key="", project_id="demo-proj")
+    with (
+        patch("tee_agent.config.get_settings", return_value=vertex_settings),
+        patch("tee_agent.config.genai.Client") as mock_client,
+    ):
+        _build_decisions_client()
+        _build_image_client(use_v1beta=True)
+
+    assert mock_client.call_count == 2
+    for call in mock_client.call_args_list:
+        assert call.kwargs == {
+            "vertexai": True,
+            "project": "demo-proj",
+            "location": "us-central1",
+            "http_options": {"api_version": "v1beta"},
+        }

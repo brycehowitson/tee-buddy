@@ -13,7 +13,7 @@ from typing import Any, Optional
 from google import genai
 from pydantic import BaseModel, Field
 
-from .config import get_settings
+from .config import build_genai_client, get_settings
 from .templates import get_template
 
 _VAGUE_PLACEHOLDERS = {
@@ -207,19 +207,7 @@ def run_deterministic_checks(
 
 def _build_decisions_client() -> genai.Client:
     """Create a v1beta google-genai client for the Decisions API."""
-    settings = get_settings()
-    if settings.gemini_api_key:
-        return genai.Client(
-            vertexai=False,
-            api_key=settings.gemini_api_key,
-            http_options={"api_version": "v1beta"},
-        )
-    return genai.Client(
-        vertexai=True,
-        project=settings.project_id,
-        location=settings.region,
-        http_options={"api_version": "v1beta"},
-    )
+    return build_genai_client(use_v1beta=True)
 
 
 @lru_cache(maxsize=128)
