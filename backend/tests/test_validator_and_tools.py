@@ -663,3 +663,60 @@ def test_duplicate_ink_colors_are_deduped_without_empty_plate():
     mock_client.assert_not_called()
     assert single_res["method"] == "single_ink"
     assert len(single_res["layers"]) == 1
+
+
+def test_chained_interaction_with_zero_images_retries_with_png_input():
+    base_img = Image.new("RGBA", (60, 30), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(base_img)
+    draw.rectangle((0, 0, 29, 29), fill=(247, 247, 245, 255))
+    draw.rectangle((30, 0, 59, 29), fill=(200, 30, 30, 255))
+    base_b64 = base64.b64encode(_make_png_bytes(base_img)).decode("ascii")
+
+    plate_a = Image.new("RGBA", (60, 30), (0, 0, 0, 0))
+    ImageDraw.Draw(plate_a).rectangle((0, 0, 29, 29), fill=(247, 247, 245, 255))
+    plate_b = Image.new("RGBA", (60, 30), (0, 0, 0, 0))
+    ImageDraw.Draw(plate_b).rectangle((30, 0, 59, 29), fill=(200, 30, 30, 255))
+
+    sep_client = MagicMock()
+    sep_client.interactions.create.side_effect = [
+        SimpleNamespace(id="int_empty_sep", outputs=[]),
+        SimpleNamespace(
+            id="int_retry_sep",
+            outputs=[
+                SimpleNamespace(type="image", data=base64.b64encode(_make_png_bytes(plate_a)).decode("ascii")),
+                SimpleNamespace(type="image", data=base64.b64encode(_make_png_bytes(plate_b)).decode("ascii")),
+            ],
+        ),
+    ]
+
+    with patch("tee_agent.image_service._build_image_client", return_value=sep_client):
+        sep_res = separate_ink_layers(base_b64, ["#F7F7F5", "#C81E1E"], interaction_id="int_gen")
+
+    assert sep_res["method"] == "nb3_layer_decomposition"
+    assert sep_res["previous_interaction_id_used"] is None
+    assert sep_client.interactions.create.call_count == 2
+    assert isinstance(sep_client.interactions.create.call_args_list[1].kwargs["input"], list)
+
+    rec_out = Image.new("RGBA", (60, 30), (0, 0, 0, 0))
+    ImageDraw.Draw(rec_out).rectangle((0, 0, 29, 29), fill=(46, 134, 171, 255))
+    rec_client = MagicMock()
+    rec_client.interactions.create.side_effect = [
+        SimpleNamespace(id="int_empty_rec", outputs=[]),
+        SimpleNamespace(
+            id="int_retry_rec",
+            output_image=SimpleNamespace(data=base64.b64encode(_make_png_bytes(rec_out)).decode("ascii")),
+        ),
+    ]
+
+    plate_a_b64 = base64.b64encode(_make_png_bytes(plate_a)).decode("ascii")
+    with patch("tee_agent.image_service._build_image_client", return_value=rec_client):
+        rec_res = recolor_ink_layer(
+            layer_png_base64=plate_a_b64,
+            from_hex="#F7F7F5",
+            to_hex="#2E86AB",
+            previous_interaction_id="int_prev_rec",
+        )
+
+    assert rec_res["interaction_id"] == "int_retry_rec"
+    assert rec_client.interactions.create.call_count == 2
+    assert isinstance(rec_client.interactions.create.call_args_list[1].kwargs["input"], list)

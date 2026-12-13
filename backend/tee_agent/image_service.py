@@ -552,6 +552,7 @@ def separate_ink_layers(
             "image_size": chosen_size,
         }
         result = None
+        extracted_blobs: list[bytes] = []
         if interaction_id:
             try:
                 # Reuse the multi-turn NB3 interaction state so layer separation doesn't re-upload PNG bytes
@@ -561,7 +562,15 @@ def separate_ink_layers(
                     input=decompose_prompt,
                     response_format=response_format,
                 )
-                chained_id = interaction_id
+                extracted_blobs = _extract_images_from_interaction(result)
+                if extracted_blobs:
+                    chained_id = interaction_id
+                else:
+                    logger.warning(
+                        "NB3 previous_interaction_id decomposition returned no images; retrying with image payload."
+                    )
+                    result = None
+                    chained_id = None
             except Exception as exc:
                 logger.warning("NB3 previous_interaction_id decomposition retry with image payload: %s", exc)
                 result = None
@@ -584,12 +593,12 @@ def separate_ink_layers(
                     ],
                     response_format=response_format,
                 )
+                extracted_blobs = _extract_images_from_interaction(result)
             except Exception as exc:
                 logger.warning("NB3 layer decomposition failed; using Pillow spot separation: %s", exc)
                 result = None
 
-        if result is not None:
-            extracted_blobs = _extract_images_from_interaction(result)
+        if result is not None and extracted_blobs:
             parsed_images: list[Image.Image] = []
             for blob in extracted_blobs:
                 try:
@@ -710,6 +719,7 @@ def recolor_ink_layer(
     }
 
     result = None
+    extracted: list[bytes] = []
     if previous_interaction_id:
         try:
             result = client.interactions.create(
@@ -718,6 +728,12 @@ def recolor_ink_layer(
                 input=recolor_prompt,
                 response_format=response_format,
             )
+            extracted = _extract_images_from_interaction(result)
+            if not extracted:
+                logger.warning(
+                    "NB3 previous_interaction_id recolor returned no images; retrying with image input."
+                )
+                result = None
         except Exception as exc:
             logger.warning("NB3 previous_interaction_id recolor fallback to image input: %s", exc)
             result = None
@@ -738,8 +754,8 @@ def recolor_ink_layer(
             ],
             response_format=response_format,
         )
+        extracted = _extract_images_from_interaction(result)
 
-    extracted = _extract_images_from_interaction(result)
     if not extracted:
         raise RuntimeError(
             f"Model '{settings.image_model_id}' did not return recolored image bytes."
