@@ -113,22 +113,10 @@ const activeTemplateName = computed(() => {
   return templates.value.find((t) => t.id === selectedTemplateId.value)?.name || ''
 })
 
-// Clear stale upscaled outputs when artwork, garment, placement, finish, or target resolution changes
-watch(
-  [
-    selectedColorId,
-    customHex,
-    designScale,
-    designOffsetX,
-    designOffsetY,
-    blendInk,
-    wrinkleWarp,
-    exportResolution,
-  ],
-  () => {
-    upscaledExport.value = null
-  }
-)
+// Layer pixel/visibility edits clear upscaledExport explicitly; garment color and placement only affect the canvas preview
+watch(exportResolution, () => {
+  upscaledExport.value = null
+})
 
 onMounted(async () => {
   try {
