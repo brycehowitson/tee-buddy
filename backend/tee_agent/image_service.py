@@ -510,6 +510,7 @@ def separate_ink_layers(
     raw_png_bytes = base64.b64decode(design_png_base64)
     base_img = Image.open(BytesIO(raw_png_bytes)).convert("RGBA")
     base_w, base_h = base_img.size
+    base_alpha = base_img.getchannel("A")
 
     chosen_size = (image_size or settings.image_size or "1K").upper()
     if chosen_size not in _ALLOWED_IMAGE_SIZES:
@@ -579,10 +580,14 @@ def separate_ink_layers(
             parsed_images: list[Image.Image] = []
             for blob in extracted_blobs:
                 try:
-                    png_bytes, w, h, _ = ensure_rgba_png(blob)
-                    layer_img = Image.open(BytesIO(png_bytes)).convert("RGBA")
-                    if (w, h) != (base_w, base_h):
+                    raw_layer = Image.open(BytesIO(blob))
+                    native_alpha = has_meaningful_transparency(raw_layer)
+                    layer_img = raw_layer.convert("RGBA")
+                    if layer_img.size != (base_w, base_h):
                         layer_img = layer_img.resize((base_w, base_h), Image.Resampling.LANCZOS)
+                    if not native_alpha:
+                        # Clip opaque NB3 decomposition plates to the base artwork's alpha instead of corner flood-filling (which erases white ink).
+                        layer_img.putalpha(base_alpha)
                     _, max_a = layer_img.getchannel("A").getextrema()
                     if max_a >= 10:
                         parsed_images.append(layer_img)
@@ -730,15 +735,18 @@ def recolor_ink_layer(
             f"Model '{settings.image_model_id}' did not return recolored image bytes."
         )
 
-    png_bytes, out_w, out_h, native_alpha = ensure_rgba_png(extracted[0])
-    if (out_w, out_h) != (src_w, src_h):
-        resized = Image.open(BytesIO(png_bytes)).convert("RGBA").resize(
-            (src_w, src_h), Image.Resampling.LANCZOS
-        )
-        buf = BytesIO()
-        resized.save(buf, format="PNG")
-        png_bytes = buf.getvalue()
-        out_w, out_h = src_w, src_h
+    raw_out = Image.open(BytesIO(extracted[0]))
+    native_alpha = has_meaningful_transparency(raw_out)
+    out_img = raw_out.convert("RGBA")
+    if out_img.size != (src_w, src_h):
+        out_img = out_img.resize((src_w, src_h), Image.Resampling.LANCZOS)
+    if not native_alpha:
+        # Restore alpha from the source plate rather than corner flood-filling (which erases white ink).
+        out_img.putalpha(src_img.getchannel("A"))
+    buf = BytesIO()
+    out_img.save(buf, format="PNG")
+    png_bytes = buf.getvalue()
+    out_w, out_h = out_img.size
 
     return {
         "layer_png_base64": base64.b64encode(png_bytes).decode("ascii"),

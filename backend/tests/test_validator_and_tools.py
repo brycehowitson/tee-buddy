@@ -485,3 +485,60 @@ def test_decision_gate_includes_and_validates_art_direction_notes():
     assert "Art Direction Notes: halftone distress" in decision.input_sent
     call_kwargs = fake_client.decisions.create.call_args.kwargs
     assert "Art Direction Notes: halftone distress" in call_kwargs["input"]
+
+
+def test_white_ink_survives_opaque_nb3_recolor_and_separation():
+    # Recolor: source plate has transparent corners and central ink; NB3 returns an opaque solid white RGB image
+    src_img = Image.new("RGBA", (80, 80), (0, 0, 0, 0))
+    ImageDraw.Draw(src_img).rectangle((20, 20, 60, 60), fill=(200, 30, 30, 255))
+    src_b64 = base64.b64encode(_make_png_bytes(src_img)).decode("ascii")
+
+    opaque_white_rgb = Image.new("RGB", (80, 80), (247, 247, 245))
+    opaque_white_b64 = base64.b64encode(_make_png_bytes(opaque_white_rgb)).decode("ascii")
+
+    fake_client = MagicMock()
+    fake_client.interactions.create.return_value = SimpleNamespace(
+        id="int_recolor_white",
+        output_image=SimpleNamespace(data=opaque_white_b64),
+    )
+
+    with patch("tee_agent.image_service._build_image_client", return_value=fake_client):
+        rec_res = recolor_ink_layer(
+            layer_png_base64=src_b64,
+            from_hex="#C81E1E",
+            to_hex="#F7F7F5",
+            layer_label="Ink 1",
+        )
+
+    assert rec_res["native_rgba_used"] is False
+    rec_out = Image.open(BytesIO(base64.b64decode(rec_res["layer_png_base64"])))
+    assert rec_out.getpixel((0, 0))[3] == 0
+    assert rec_out.getpixel((40, 40))[3] == 255
+
+    # Separation: base artwork has white + red shapes; NB3 returns opaque solid #F7F7F5 RGB for plate 1
+    base_img = Image.new("RGBA", (60, 30), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(base_img)
+    draw.rectangle((10, 5, 25, 25), fill=(247, 247, 245, 255))
+    draw.rectangle((35, 5, 50, 25), fill=(200, 30, 30, 255))
+    base_b64 = base64.b64encode(_make_png_bytes(base_img)).decode("ascii")
+
+    opaque_plate1 = Image.new("RGB", (60, 30), (247, 247, 245))
+    trans_plate2 = Image.new("RGBA", (60, 30), (0, 0, 0, 0))
+    ImageDraw.Draw(trans_plate2).rectangle((35, 5, 50, 25), fill=(200, 30, 30, 255))
+
+    fake_sep_client = MagicMock()
+    fake_sep_client.interactions.create.return_value = SimpleNamespace(
+        id="int_sep_white",
+        outputs=[
+            SimpleNamespace(type="image", data=base64.b64encode(_make_png_bytes(opaque_plate1)).decode("ascii")),
+            SimpleNamespace(type="image", data=base64.b64encode(_make_png_bytes(trans_plate2)).decode("ascii")),
+        ],
+    )
+
+    with patch("tee_agent.image_service._build_image_client", return_value=fake_sep_client):
+        sep_res = separate_ink_layers(base_b64, ["#F7F7F5", "#C81E1E"])
+
+    assert sep_res["method"] == "nb3_layer_decomposition"
+    white_layer = Image.open(BytesIO(base64.b64decode(sep_res["layers"][0]["png_base64"])))
+    assert white_layer.getpixel((0, 0))[3] == 0
+    assert white_layer.getpixel((15, 15))[3] == 255
