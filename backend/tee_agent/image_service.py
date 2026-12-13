@@ -225,6 +225,13 @@ def _build_image_client(use_v1beta: bool) -> genai.Client:
     )
 
 
+def _decode_rgba_base64(png_base64: str) -> tuple[bytes, Image.Image]:
+    """Strictly decode a base64-encoded image payload to raw bytes and an RGBA Pillow image."""
+    raw = base64.b64decode((png_base64 or "").strip(), validate=True)
+    img = Image.open(BytesIO(raw)).convert("RGBA")
+    return raw, img
+
+
 def _decode_image_payload(data: Any) -> bytes | None:
     if isinstance(data, bytes):
         return data
@@ -486,6 +493,7 @@ def separate_ink_layers(
 ) -> dict:
     """Separate a generated graphic into 1–3 registered transparent ink layers via NB3 or Pillow fallback."""
     clean_inks = _resolve_ink_colors(len(ink_colors), ink_colors)
+    raw_png_bytes, base_img = _decode_rgba_base64(design_png_base64)
     settings = get_settings()
 
     if len(clean_inks) == 1:
@@ -507,8 +515,6 @@ def separate_ink_layers(
             "previous_interaction_id_used": None,
         }
 
-    raw_png_bytes = base64.b64decode(design_png_base64)
-    base_img = Image.open(BytesIO(raw_png_bytes)).convert("RGBA")
     base_w, base_h = base_img.size
     base_alpha = base_img.getchannel("A")
 
@@ -665,8 +671,7 @@ def recolor_ink_layer(
     from_norm = _normalize_hex(from_hex)
     to_norm = _normalize_hex(to_hex)
 
-    src_bytes = base64.b64decode(layer_png_base64)
-    src_img = Image.open(BytesIO(src_bytes)).convert("RGBA")
+    _, src_img = _decode_rgba_base64(layer_png_base64)
     src_w, src_h = src_img.size
 
     chosen_size = (image_size or settings.image_size or "1K").upper()
@@ -771,8 +776,7 @@ def upscale_rgba_image(
         chosen_size = "4K"
     target_px = _UPSCALE_PIXEL_MAP[chosen_size]
 
-    src_bytes = base64.b64decode(png_base64)
-    src_img = Image.open(BytesIO(src_bytes)).convert("RGBA")
+    _, src_img = _decode_rgba_base64(png_base64)
 
     if "nano-banana-3" in settings.image_model_id:
         client = _build_image_client(use_v1beta=True)

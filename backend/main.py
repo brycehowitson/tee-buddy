@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import binascii
+import logging
 from pathlib import Path
-from typing import Optional
+from typing import NoReturn, Optional
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
+from PIL import UnidentifiedImageError
 from pydantic import BaseModel, Field
 
 from tee_agent.config import get_settings
@@ -26,6 +29,26 @@ app = FastAPI(
     version="0.1.0",
     description="Stateless AI t-shirt design generator powered by Google Cloud Vertex AI and Google ADK.",
 )
+
+logger = logging.getLogger(__name__)
+
+
+def _raise_api_error(action: str, exc: Exception) -> NoReturn:
+    if isinstance(exc, HTTPException):
+        raise exc
+    # Check binascii.Error before ValueError because binascii.Error subclasses ValueError.
+    if isinstance(exc, (binascii.Error, UnidentifiedImageError)):
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid image payload: expected a valid base64-encoded PNG.",
+        ) from exc
+    if isinstance(exc, ValueError):
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    logger.exception("%s failed", action)
+    raise HTTPException(
+        status_code=500,
+        detail=f"{action} failed due to an upstream service error. Please try again.",
+    ) from exc
 
 app.add_middleware(
     CORSMiddleware,
@@ -179,7 +202,7 @@ def validate_prompt(req: DesignRequest) -> PromptDecision:
             art_direction_notes=req.art_direction_notes,
         )
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"Prompt validation failed: {exc}") from exc
+        _raise_api_error("Prompt validation", exc)
 
 
 @app.post("/api/generate", response_model=GenerateResponse)
@@ -193,7 +216,7 @@ def generate_design(req: DesignRequest) -> GenerateResponse:
             art_direction_notes=req.art_direction_notes,
         )
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"Decision gate error: {exc}") from exc
+        _raise_api_error("Decision gate check", exc)
 
     if not decision.approved:
         return GenerateResponse(
@@ -215,7 +238,7 @@ def generate_design(req: DesignRequest) -> GenerateResponse:
             ink_colors=req.ink_colors,
         )
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"Image generation failed: {exc}") from exc
+        _raise_api_error("Image generation", exc)
 
     return GenerateResponse(
         approved=True,
@@ -242,7 +265,7 @@ def separate_layers(req: SeparateLayersRequest) -> SeparateLayersResponse:
         )
         return SeparateLayersResponse(**result)
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"Layer separation failed: {exc}") from exc
+        _raise_api_error("Layer separation", exc)
 
 
 @app.post("/api/recolor-layer", response_model=RecolorLayerResponse)
@@ -260,7 +283,7 @@ def recolor_layer(req: RecolorLayerRequest) -> RecolorLayerResponse:
         )
         return RecolorLayerResponse(**result)
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"Layer recolor failed: {exc}") from exc
+        _raise_api_error("Layer recolor", exc)
 
 
 @app.post("/api/upscale-layers", response_model=UpscaleLayersResponse)
@@ -272,7 +295,7 @@ def upscale_layers(req: UpscaleLayersRequest) -> UpscaleLayersResponse:
         )
         return UpscaleLayersResponse(**result)
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"Upscale failed: {exc}") from exc
+        _raise_api_error("Upscale", exc)
 
 
 # Serve built Vue 3 SPA when deployed in production (Docker / Cloud Run)

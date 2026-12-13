@@ -566,3 +566,36 @@ def test_upscale_rgba_image_resizes_nonstandard_nb3_dimensions():
     assert (w, h) == (4096, 4096)
     up_img = Image.open(BytesIO(up_bytes))
     assert up_img.size == (4096, 4096)
+
+
+def test_api_error_mapping_400_vs_sanitized_500():
+    client = TestClient(main.app)
+
+    bad_b64_resp = client.post(
+        "/api/separate-layers",
+        json={"design_png_base64": "!!!not-base64!!!", "ink_colors": ["#F7F7F5"]},
+    )
+    assert bad_b64_resp.status_code == 400
+
+    non_img_b64 = base64.b64encode(b"hello world").decode("ascii")
+    non_img_resp = client.post(
+        "/api/recolor-layer",
+        json={
+            "layer_png_base64": non_img_b64,
+            "from_hex": "#F7F7F5",
+            "to_hex": "#C81E1E",
+        },
+    )
+    assert non_img_resp.status_code == 400
+
+    with patch(
+        "main.evaluate_design_prompt",
+        side_effect=RuntimeError("https://internal.googleapis.com/projects/secret-proj-999"),
+    ):
+        err_resp = client.post(
+            "/api/generate",
+            json={"template_id": "retro-80s", "topic": "a cruising cassette tape"},
+        )
+    assert err_resp.status_code == 500
+    assert "secret-proj-999" not in err_resp.text
+    assert "googleapis.com" not in err_resp.text
