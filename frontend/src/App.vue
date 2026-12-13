@@ -46,6 +46,7 @@ const hasDisplacement = ref(false)
 // Step 4 NB3 upscale export state
 const exportResolution = ref('4K')
 const exporting = ref(false)
+const exportingProgress = ref('')
 const upscaledExport = ref(null)
 
 const exportCanvasRef = ref(null)
@@ -82,7 +83,7 @@ const canvasStatusMessage = computed(() => {
     return `Recoloring Ink ${recoloringIndex.value + 1} via Nano Banana 3...`
   }
   if (exporting.value) {
-    return `Upscaling ink layers to ${exportResolution.value} via Nano Banana 3...`
+    return exportingProgress.value || `Upscaling ink layers to ${exportResolution.value} via Nano Banana 3...`
   }
   return ''
 })
@@ -544,39 +545,87 @@ async function handleUpscaleExport() {
 
   exporting.value = true
   errorMessage.value = ''
-  const layerHexes = visibleInkLayers.value.map((l) => l.hex).join(', ')
-  const token = startConsoleEntry({
-    step: 'UPSCALE',
-    title: `Upscale ${visibleInkLayers.value.length} Ink ${visibleInkLayers.value.length === 1 ? 'Layer' : 'Layers'} to ${exportResolution.value}`,
-    model: health.value?.models?.image || 'gemini-nano-banana-3',
-    endpoint: 'POST /api/upscale-layers',
-    config: `layers=[${layerHexes}] | target_size=${exportResolution.value} | task="upscale" (image-only)`,
-  })
+
+  const layersToUpscale = visibleInkLayers.value.map((layer) => ({
+    index: layer.index,
+    label: layer.label,
+    hex: layer.hex,
+    png_base64: layer.png_base64,
+  }))
+
+  const collectedLayers = []
+  const methodsUsed = new Set()
+  let outW = 0
+  let outH = 0
+  let lastNote = ''
+
+  // Send one visible plate per request so 4K RGBA payloads stay comfortably under Cloud Run's 32 MiB limit
   try {
-    const res = await upscaleLayers({
-      layers: visibleInkLayers.value.map((layer) => ({
-        index: layer.index,
-        label: layer.label,
-        hex: layer.hex,
-        png_base64: layer.png_base64,
-      })),
+    for (let i = 0; i < layersToUpscale.length; i++) {
+      const layer = layersToUpscale[i]
+      exportingProgress.value = `Upscaling ${layer.label} (${i + 1}/${layersToUpscale.length}) to ${exportResolution.value} via Nano Banana 3...`
+
+      const token = startConsoleEntry({
+        step: 'UPSCALE',
+        title: `Upscale ${layer.label} to ${exportResolution.value}`,
+        model: health.value?.models?.image || 'gemini-nano-banana-3',
+        endpoint: 'POST /api/upscale-layers',
+        config: `layer=${layer.label} (${layer.hex}) | target_size=${exportResolution.value} | task="upscale" (image-only)`,
+      })
+
+      try {
+        const res = await upscaleLayers({
+          layers: [layer],
+          target_size: exportResolution.value,
+        })
+
+        if (res.layers?.length) {
+          collectedLayers.push(res.layers[0])
+        }
+        if (res.upscale_method) {
+          methodsUsed.add(res.upscale_method)
+        }
+        outW = res.width || outW
+        outH = res.height || outH
+        if (res.note) {
+          lastNote = res.note
+        }
+
+        const cfg = res.task_config || {}
+        finishConsoleEntry(token, {
+          model: res.model_used || health.value?.models?.image || 'gemini-nano-banana-3',
+          status: 'ok',
+          config: `input=${cfg.input_mode || 'image_only'} | generation_config=${JSON.stringify(cfg.generation_config || { image_config: { task: 'upscale' } })} | response_format=${JSON.stringify(cfg.response_format || { type: 'image', image_size: exportResolution.value })}`,
+          prompt:
+            'Direct upsampling (task="upscale") executed with image-only input per NB3 schema — no text prompt appended.',
+          responseSummary: `${layer.label} @ ${res.width}×${res.height} via ${res.upscale_method}${res.note ? ` · ${res.note}` : ''}`,
+        })
+      } catch (err) {
+        finishConsoleEntry(token, { status: 'error', error: err.message })
+        throw err
+      }
+    }
+
+    let aggregateMethod = 'lanczos_fallback'
+    if (methodsUsed.size === 1 && methodsUsed.has('nb3_upscale')) {
+      aggregateMethod = 'nb3_upscale'
+    } else if (methodsUsed.has('nb3_upscale')) {
+      aggregateMethod = 'mixed'
+    }
+
+    upscaledExport.value = {
       target_size: exportResolution.value,
-    })
-    upscaledExport.value = res
-    const cfg = res.task_config || {}
-    finishConsoleEntry(token, {
-      model: res.model_used || health.value?.models?.image || 'gemini-nano-banana-3',
-      status: 'ok',
-      config: `input=${cfg.input_mode || 'image_only'} | generation_config=${JSON.stringify(cfg.generation_config || { image_config: { task: 'upscale' } })} | response_format=${JSON.stringify(cfg.response_format || { type: 'image', image_size: exportResolution.value })}`,
-      prompt:
-        'Direct upsampling (task="upscale") executed with image-only input per NB3 schema — no text prompt appended.',
-      responseSummary: `${res.layers?.length || 0} plate(s) @ ${res.width}×${res.height} via ${res.upscale_method}${res.note ? ` · ${res.note}` : ''}`,
-    })
+      width: outW,
+      height: outH,
+      upscale_method: aggregateMethod,
+      note: lastNote || null,
+      layers: collectedLayers,
+    }
   } catch (err) {
     errorMessage.value = err.message
-    finishConsoleEntry(token, { status: 'error', error: err.message })
   } finally {
     exporting.value = false
+    exportingProgress.value = ''
   }
 }
 </script>

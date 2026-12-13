@@ -819,13 +819,14 @@ def upscale_rgba_image(
                     up_img.putalpha(upscaled_alpha)
 
                 out = BytesIO()
-                up_img.save(out, format="PNG")
+                # Optimize lossless PNG compression to keep 2K/4K payloads lean over HTTP.
+                up_img.save(out, format="PNG", optimize=True)
                 return out.getvalue(), up_img.width, up_img.height, "nb3_upscale"
 
     logger.warning("Using high-quality Lanczos upscale fallback for %s export.", chosen_size)
     resized = src_img.resize((target_px, target_px), Image.Resampling.LANCZOS)
     out = BytesIO()
-    resized.save(out, format="PNG")
+    resized.save(out, format="PNG", optimize=True)
     return out.getvalue(), resized.width, resized.height, "lanczos_fallback"
 
 
@@ -833,7 +834,7 @@ def upscale_ink_layers(
     layers: list[dict],
     target_size: str = "4K",
 ) -> dict:
-    """Concurrently upscale 1–3 visible ink layers via NB3 task='upscale' for clean PNG export."""
+    """Upscale 1–3 visible ink layers via NB3 task='upscale' (called per-layer for Cloud Run's 32 MiB limit)."""
     if not layers:
         raise ValueError("At least one visible ink layer is required to upscale.")
 
@@ -866,17 +867,18 @@ def upscale_ink_layers(
                 .resize((out_w, out_h), Image.Resampling.LANCZOS)
             )
             buf = BytesIO()
-            aligned.save(buf, format="PNG")
+            aligned.save(buf, format="PNG", optimize=True)
             png_bytes = buf.getvalue()
 
         hex_norm = _normalize_hex(layer["hex"])
         hex_slug = hex_norm.lstrip("#")
+        plate_num = int(layer.get("index", pos - 1)) + 1
         plates_out.append(
             {
                 "index": layer.get("index", pos - 1),
-                "label": layer.get("label") or f"Ink {pos}",
+                "label": layer.get("label") or f"Ink {plate_num}",
                 "hex": hex_norm,
-                "filename": f"tee-buddy-ink-{pos}-{hex_slug}.png",
+                "filename": f"tee-buddy-ink-{plate_num}-{hex_slug}.png",
                 "png_base64": base64.b64encode(png_bytes).decode("ascii"),
                 "width": out_w,
                 "height": out_h,
