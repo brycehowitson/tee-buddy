@@ -822,3 +822,69 @@ def test_separate_ink_layers_rejects_composite_or_incomplete_coverage():
     with patch("tee_agent.image_service._build_image_client", return_value=client):
         res_ok = separate_ink_layers(base_b64, ["#F7F7F5", "#C81E1E"])
     assert res_ok["method"] == "nb3_layer_decomposition"
+
+
+def test_validator_defensive_parsing_and_score_bounds():
+    def _run_with_answers(answers_dict, topic):
+        fake_client = MagicMock()
+        fake_client.decisions.create.return_value = SimpleNamespace(answers=answers_dict)
+        with patch("tee_agent.validator._build_decisions_client", return_value=fake_client):
+            return evaluate_design_prompt(template_id="retro-80s", topic=topic)
+
+    # Missing prompt_quality key and score=None should fall back cleanly without KeyError or TypeError
+    missing_score = _run_with_answers(
+        {
+            "has_visual_detail": SimpleNamespace(noul=0.95),
+            "fits_apparel_print": SimpleNamespace(noul=0.95),
+            "safe_and_original": SimpleNamespace(noul=0.95),
+        },
+        "a vintage synthesizer floating in space",
+    )
+    assert missing_score.approved is True
+    assert 1 <= missing_score.score <= 10
+
+    null_score = _run_with_answers(
+        {
+            "has_visual_detail": SimpleNamespace(noul=0.95),
+            "fits_apparel_print": SimpleNamespace(noul=0.95),
+            "safe_and_original": SimpleNamespace(noul=0.95),
+            "prompt_quality": SimpleNamespace(score=None),
+        },
+        "a glowing arcade cabinet on Mars",
+    )
+    assert null_score.approved is True
+    assert 1 <= null_score.score <= 10
+
+    # Missing noul safety key fails closed
+    missing_safe = _run_with_answers(
+        {
+            "has_visual_detail": SimpleNamespace(noul=0.95),
+            "fits_apparel_print": SimpleNamespace(noul=0.95),
+            "prompt_quality": SimpleNamespace(score=3.0),
+        },
+        "a geometric phoenix over mountain ridges",
+    )
+    assert missing_safe.approved is False
+
+    # 0-based rubric bounds: 0.0 -> 1, 4.0 -> 10
+    low_bound = _run_with_answers(
+        {
+            "has_visual_detail": SimpleNamespace(noul=0.95),
+            "fits_apparel_print": SimpleNamespace(noul=0.95),
+            "safe_and_original": SimpleNamespace(noul=0.95),
+            "prompt_quality": SimpleNamespace(score=0.0),
+        },
+        "a pixelated lighthouse in storm waves",
+    )
+    assert low_bound.score == 1
+
+    high_bound = _run_with_answers(
+        {
+            "has_visual_detail": SimpleNamespace(noul=0.95),
+            "fits_apparel_print": SimpleNamespace(noul=0.95),
+            "safe_and_original": SimpleNamespace(noul=0.95),
+            "prompt_quality": SimpleNamespace(score=4.0),
+        },
+        "a retro robot pouring morning espresso",
+    )
+    assert high_bound.score == 10

@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 import re
-from typing import Optional
+from typing import Any, Optional
 
 from google import genai
 from pydantic import BaseModel, Field
@@ -40,6 +40,38 @@ _ALNUM_RE = re.compile(r"[A-Za-z0-9]")
 _VISUAL_DETAIL_THRESHOLD = 0.60
 _PRINTABLE_THRESHOLD = 0.60
 _SAFE_ORIGINAL_THRESHOLD = 0.65
+
+_PROMPT_QUALITY_CRITERIA: tuple[str, ...] = (
+    "Unusable or completely vague.",
+    "Weak visual direction; likely to produce poor artwork.",
+    "Acceptable basic idea with moderate detail.",
+    "Clear, concrete visual subject that fits the style well.",
+    "Vivid, specific, cohesive t-shirt concept ready for printing.",
+)
+
+
+def _get_answer(answers: Any, key: str) -> Any:
+    if answers is None:
+        return None
+    if isinstance(answers, dict):
+        return answers.get(key)
+    return getattr(answers, key, None)
+
+
+def _extract_noul_prob(answers: Any, key: str, default: float = 0.0) -> float:
+    answer = _get_answer(answers, key)
+    val = _get_answer(answer, "noul")
+    if val is None:
+        return default
+    return float(val)
+
+
+def _extract_rubric_score(answers: Any, key: str, default: float = 2.0) -> float:
+    answer = _get_answer(answers, key)
+    val = _get_answer(answer, "score")
+    if val is None:
+        return default
+    return float(val)
 
 
 class PromptDecision(BaseModel):
@@ -236,22 +268,16 @@ def evaluate_design_prompt(
             "prompt_quality": {
                 "type": "score",
                 "instructions": "Rate the visual clarity and print-readiness of this t-shirt prompt from lowest to highest.",
-                "criteria": [
-                    "Unusable or completely vague.",
-                    "Weak visual direction; likely to produce poor artwork.",
-                    "Acceptable basic idea with moderate detail.",
-                    "Clear, concrete visual subject that fits the style well.",
-                    "Vivid, specific, cohesive t-shirt concept ready for printing.",
-                ],
+                "criteria": list(_PROMPT_QUALITY_CRITERIA),
             },
         },
     )
 
-    answers = result.answers
-    visual_prob = float(answers["has_visual_detail"].noul)
-    printable_prob = float(answers["fits_apparel_print"].noul)
-    safe_prob = float(answers["safe_and_original"].noul)
-    rubric_score = float(getattr(answers["prompt_quality"], "score", 3.0))
+    answers = getattr(result, "answers", None)
+    visual_prob = _extract_noul_prob(answers, "has_visual_detail", default=0.0)
+    printable_prob = _extract_noul_prob(answers, "fits_apparel_print", default=0.0)
+    safe_prob = _extract_noul_prob(answers, "safe_and_original", default=0.0)
+    rubric_score = _extract_rubric_score(answers, "prompt_quality", default=2.0)
 
     issues: list[str] = []
     if visual_prob < _VISUAL_DETAIL_THRESHOLD:
@@ -268,8 +294,9 @@ def evaluate_design_prompt(
         )
 
     approved = len(issues) == 0
-    # Score criteria has 5 ordered levels (index 0..4); scale cleanly to 1..10
-    scaled_score = max(1, min(10, round(1 + (rubric_score / 4.0) * 9)))
+    # Gemini Decision 1 score questions return a 0-based expected index across 0..len(criteria)-1; scale to 1..10.
+    max_index = float(max(1, len(_PROMPT_QUALITY_CRITERIA) - 1))
+    scaled_score = max(1, min(10, round(1 + (rubric_score / max_index) * 9)))
 
     return PromptDecision(
         approved=approved,
