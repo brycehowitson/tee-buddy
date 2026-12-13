@@ -766,3 +766,59 @@ def test_recolor_snaps_pixels_to_exact_hex_and_supports_non_nb3_fallback():
     fb_img = Image.open(BytesIO(base64.b64decode(res_fb["layer_png_base64"])))
     assert fb_img.getpixel((0, 0)) == (0, 0, 0, 0)
     assert fb_img.getpixel((30, 30)) == (46, 134, 171, 255)
+
+
+def test_separate_ink_layers_rejects_composite_or_incomplete_coverage():
+    base_img = Image.new("RGBA", (60, 30), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(base_img)
+    draw.rectangle((0, 0, 29, 29), fill=(247, 247, 245, 255))
+    draw.rectangle((30, 0, 59, 29), fill=(200, 30, 30, 255))
+    base_b64 = base64.b64encode(_make_png_bytes(base_img)).decode("ascii")
+
+    plate_a = Image.new("RGBA", (60, 30), (0, 0, 0, 0))
+    ImageDraw.Draw(plate_a).rectangle((0, 0, 29, 29), fill=(247, 247, 245, 255))
+    plate_b = Image.new("RGBA", (60, 30), (0, 0, 0, 0))
+    ImageDraw.Draw(plate_b).rectangle((30, 0, 59, 29), fill=(200, 30, 30, 255))
+
+    tiny_a = Image.new("RGBA", (60, 30), (0, 0, 0, 0))
+    ImageDraw.Draw(tiny_a).rectangle((0, 0, 9, 29), fill=(247, 247, 245, 255))
+    tiny_b = Image.new("RGBA", (60, 30), (0, 0, 0, 0))
+    ImageDraw.Draw(tiny_b).rectangle((30, 0, 39, 29), fill=(200, 30, 30, 255))
+
+    # Case 1: composite + 1 plate -> composite is rejected -> Pillow fallback
+    client = MagicMock()
+    client.interactions.create.return_value = SimpleNamespace(
+        id="int_comp",
+        outputs=[
+            SimpleNamespace(type="image", data=base_b64),
+            SimpleNamespace(type="image", data=base64.b64encode(_make_png_bytes(plate_a)).decode("ascii")),
+        ],
+    )
+    with patch("tee_agent.image_service._build_image_client", return_value=client):
+        res_comp = separate_ink_layers(base_b64, ["#F7F7F5", "#C81E1E"])
+    assert res_comp["method"] == "color_separation_fallback"
+
+    # Case 2: two tiny plates (<90% union coverage) -> Pillow fallback
+    client.interactions.create.return_value = SimpleNamespace(
+        id="int_tiny",
+        outputs=[
+            SimpleNamespace(type="image", data=base64.b64encode(_make_png_bytes(tiny_a)).decode("ascii")),
+            SimpleNamespace(type="image", data=base64.b64encode(_make_png_bytes(tiny_b)).decode("ascii")),
+        ],
+    )
+    with patch("tee_agent.image_service._build_image_client", return_value=client):
+        res_tiny = separate_ink_layers(base_b64, ["#F7F7F5", "#C81E1E"])
+    assert res_tiny["method"] == "color_separation_fallback"
+
+    # Case 3: composite + both real plates -> composite is dropped and both plates succeed
+    client.interactions.create.return_value = SimpleNamespace(
+        id="int_comp_plus_two",
+        outputs=[
+            SimpleNamespace(type="image", data=base_b64),
+            SimpleNamespace(type="image", data=base64.b64encode(_make_png_bytes(plate_a)).decode("ascii")),
+            SimpleNamespace(type="image", data=base64.b64encode(_make_png_bytes(plate_b)).decode("ascii")),
+        ],
+    )
+    with patch("tee_agent.image_service._build_image_client", return_value=client):
+        res_ok = separate_ink_layers(base_b64, ["#F7F7F5", "#C81E1E"])
+    assert res_ok["method"] == "nb3_layer_decomposition"

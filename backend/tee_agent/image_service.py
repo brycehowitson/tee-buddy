@@ -471,6 +471,17 @@ def _alpha_weighted_avg_rgb(img: Image.Image) -> tuple[float, float, float]:
     return (r_sum / w_sum, g_sum / w_sum, b_sum / w_sum)
 
 
+def _active_alpha_count(alpha: Image.Image, threshold: int = 20) -> int:
+    return sum(alpha.histogram()[threshold:])
+
+
+def _plate_base_coverage(plate_alpha: Image.Image, base_alpha: Image.Image, base_count: int) -> float:
+    if base_count <= 0:
+        return 1.0
+    overlap = ImageChops.darker(plate_alpha, base_alpha)
+    return _active_alpha_count(overlap) / base_count
+
+
 def _match_layers_to_inks(
     layer_images: list[Image.Image],
     ink_colors: list[str],
@@ -478,7 +489,7 @@ def _match_layers_to_inks(
     """Filter out empty plates and match returned RGBA layers to target ink HEX colors."""
     non_empty: list[Image.Image] = []
     for img in layer_images:
-        rgba = img.convert("RGBA")
+        rgba = img if img.mode == "RGBA" else img.convert("RGBA")
         _, max_alpha = rgba.getchannel("A").getextrema()
         if max_alpha >= 10:
             non_empty.append(rgba)
@@ -505,6 +516,46 @@ def _match_layers_to_inks(
 
     assert best_perm is not None
     return [(ink_colors[i], candidates[best_perm[i]]) for i in range(n_inks)]
+
+
+def _select_valid_nb3_plates(
+    parsed_entries: list[tuple[Image.Image, bool]],
+    clean_inks: list[str],
+    base_alpha: Image.Image,
+) -> tuple[list[tuple[str, Image.Image]] | None, str | None]:
+    """Match NB3 candidate plates to inks and reject full-composite picks or incomplete artwork coverage."""
+    base_count = _active_alpha_count(base_alpha)
+    n_inks = len(clean_inks)
+    entries = parsed_entries
+
+    if len(entries) > n_inks and n_inks > 1:
+        # NB3 sometimes returns the composite plus separated plates; discard composite candidates if enough plates remain.
+        filtered = [
+            (img, is_native)
+            for img, is_native in entries
+            if not (is_native and _plate_base_coverage(img.getchannel("A"), base_alpha, base_count) >= 0.95)
+        ]
+        if len(filtered) >= n_inks:
+            entries = filtered
+
+    if len(entries) < n_inks:
+        return None, None
+
+    matched_imgs = _match_layers_to_inks([img for img, _ in entries], clean_inks)
+    native_by_id = {id(img): is_native for img, is_native in entries}
+
+    union_alpha = Image.new("L", base_alpha.size, 0)
+    for _, plate_img in matched_imgs:
+        plate_alpha = plate_img.getchannel("A")
+        union_alpha = ImageChops.lighter(union_alpha, plate_alpha)
+        if n_inks > 1 and native_by_id.get(id(plate_img), True):
+            if _plate_base_coverage(plate_alpha, base_alpha, base_count) >= 0.95:
+                return None, "NB3 returned a composite plate instead of isolated ink layers; completed Pillow spot separation."
+
+    if _plate_base_coverage(union_alpha, base_alpha, base_count) < 0.90:
+        return None, "NB3 plates covered under 90% of artwork; completed Pillow spot separation."
+
+    return matched_imgs, None
 
 
 def separate_ink_layers(
@@ -611,8 +662,9 @@ def separate_ink_layers(
                 logger.warning("NB3 layer decomposition failed; using Pillow spot separation: %s", exc)
                 result = None
 
+        coverage_note: str | None = None
         if result is not None and extracted_blobs:
-            parsed_images: list[Image.Image] = []
+            parsed_entries: list[tuple[Image.Image, bool]] = []
             for blob in extracted_blobs:
                 try:
                     raw_layer = Image.open(BytesIO(blob))
@@ -625,13 +677,13 @@ def separate_ink_layers(
                         layer_img.putalpha(base_alpha)
                     _, max_a = layer_img.getchannel("A").getextrema()
                     if max_a >= 10:
-                        parsed_images.append(layer_img)
+                        parsed_entries.append((layer_img, native_alpha))
                 except Exception as exc:
                     logger.warning("Skipping unreadable NB3 layer payload: %s", exc)
 
-            nb3_layers_returned = len(parsed_images)
-            if nb3_layers_returned >= len(clean_inks):
-                matched = _match_layers_to_inks(parsed_images, clean_inks)
+            nb3_layers_returned = len(parsed_entries)
+            matched, coverage_note = _select_valid_nb3_plates(parsed_entries, clean_inks, base_alpha)
+            if matched is not None:
                 layers_out = []
                 for idx, (hex_c, layer_img) in enumerate(matched):
                     buf = BytesIO()
@@ -655,7 +707,7 @@ def separate_ink_layers(
                     "previous_interaction_id_used": chained_id,
                 }
 
-        note = (
+        note = coverage_note or (
             f"NB3 returned {nb3_layers_returned} separate layer(s); completed {len(clean_inks)}-ink spot separation."
             if nb3_layers_returned > 0
             else f"Completed {len(clean_inks)}-ink spot separation for per-ink preview & recolor."
