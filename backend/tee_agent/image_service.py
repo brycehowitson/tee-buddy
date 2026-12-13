@@ -816,14 +816,16 @@ def upscale_rgba_image(
             extracted = _extract_images_from_interaction(result)
             if extracted:
                 up_img = Image.open(BytesIO(extracted[0]))
-                if has_meaningful_transparency(up_img):
-                    up_img = up_img.convert("RGBA")
-                else:
+                native_alpha = has_meaningful_transparency(up_img)
+                up_img = up_img.convert("RGBA")
+                # Force exact target_px dimensions so independently upscaled ink plates stay registered.
+                if up_img.size != (target_px, target_px):
+                    up_img = up_img.resize((target_px, target_px), Image.Resampling.LANCZOS)
+                if not native_alpha:
                     # Preserve alpha from source plate cleanly (never corner-flood white ink).
                     upscaled_alpha = src_img.getchannel("A").resize(
-                        up_img.size, Image.Resampling.LANCZOS
+                        (target_px, target_px), Image.Resampling.LANCZOS
                     )
-                    up_img = up_img.convert("RGBA")
                     up_img.putalpha(upscaled_alpha)
 
                 out = BytesIO()
@@ -867,17 +869,6 @@ def upscale_ink_layers(
         zip(layers, upscaled_results), start=1
     ):
         methods_used.add(method)
-        png_bytes = raw_bytes
-        if (w, h) != (out_w, out_h):
-            aligned = (
-                Image.open(BytesIO(raw_bytes))
-                .convert("RGBA")
-                .resize((out_w, out_h), Image.Resampling.LANCZOS)
-            )
-            buf = BytesIO()
-            aligned.save(buf, format="PNG", optimize=True)
-            png_bytes = buf.getvalue()
-
         hex_norm = _normalize_hex(layer["hex"])
         hex_slug = hex_norm.lstrip("#")
         plate_num = int(layer.get("index", pos - 1)) + 1
@@ -887,9 +878,9 @@ def upscale_ink_layers(
                 "label": layer.get("label") or f"Ink {plate_num}",
                 "hex": hex_norm,
                 "filename": f"tee-buddy-ink-{plate_num}-{hex_slug}.png",
-                "png_base64": base64.b64encode(png_bytes).decode("ascii"),
-                "width": out_w,
-                "height": out_h,
+                "png_base64": base64.b64encode(raw_bytes).decode("ascii"),
+                "width": w,
+                "height": h,
             }
         )
 

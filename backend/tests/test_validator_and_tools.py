@@ -542,3 +542,27 @@ def test_white_ink_survives_opaque_nb3_recolor_and_separation():
     white_layer = Image.open(BytesIO(base64.b64decode(sep_res["layers"][0]["png_base64"])))
     assert white_layer.getpixel((0, 0))[3] == 0
     assert white_layer.getpixel((15, 15))[3] == 255
+
+
+def test_upscale_rgba_image_resizes_nonstandard_nb3_dimensions():
+    src = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
+    ImageDraw.Draw(src).rectangle((16, 16, 48, 48), fill=(200, 30, 30, 255))
+    src_b64 = base64.b64encode(_make_png_bytes(src)).decode("ascii")
+
+    nb3_4000 = Image.new("RGBA", (4000, 4000), (0, 0, 0, 0))
+    ImageDraw.Draw(nb3_4000).rectangle((1000, 1000, 3000, 3000), fill=(200, 30, 30, 255))
+    nb3_b64 = base64.b64encode(_make_png_bytes(nb3_4000)).decode("ascii")
+
+    fake_client = MagicMock()
+    fake_client.interactions.create.return_value = SimpleNamespace(
+        id="int_up_4000",
+        output_image=SimpleNamespace(data=nb3_b64),
+    )
+
+    with patch("tee_agent.image_service._build_image_client", return_value=fake_client):
+        up_bytes, w, h, method = upscale_rgba_image(src_b64, target_size="4K")
+
+    assert method == "nb3_upscale"
+    assert (w, h) == (4096, 4096)
+    up_img = Image.open(BytesIO(up_bytes))
+    assert up_img.size == (4096, 4096)
